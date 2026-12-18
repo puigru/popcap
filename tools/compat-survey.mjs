@@ -36,9 +36,14 @@ for (const [base, { e }] of groups) {
   fs.mkdirSync(path.dirname(gameDir), { recursive: true });
   if (!fs.existsSync(gameDir)) fs.symlinkSync(dir, gameDir);
   const r = spawnSync('timeout', [String(seconds + 60), 'node', path.join(root, 'web/run-node.mjs'), gameDir, e.game_exe,
-    '--seconds=' + seconds, '--out=' + out, '--frames=60', '--clicks=' + [seconds * 0.6, seconds * 0.8].map((t) => t.toFixed(0) + ',400,300').join(';')],
+    '--seconds=' + seconds, '--out=' + out, '--frames=60', '--clicks=' + [seconds * 0.6, seconds * 0.8].map((t) => t.toFixed(0) + ',400,300').join(';'),
+    ...(opt.trace ? ['--trace=' + opt.trace] : [])],
     { encoding: 'utf8', maxBuffer: 64 << 20 });
   const log = (r.stdout ?? '') + (r.stderr ?? '');
+  if (opt.log) {
+    const keep = log.split('\n').filter((l) => !/returns flags|GetProcAddress/.test(l));
+    process.stderr.write('== ' + base + ' (' + e.game_exe + ')\n' + keep.slice(-Number(opt.log === '1' ? 15 : opt.log)).join('\n') + '\n');
+  }
   const frames = Number(/frames presented: (\d+)/.exec(log)?.[1] ?? 0);
   const stop = /STOP: (.*)|EXIT: (.*)|PANIC: (.*)|trapped: (.*)/.exec(log);
   const unimplemented = [...new Set([...log.matchAll(/unimplemented API ([\w.!:]+)/g)].map((m) => m[1]))];

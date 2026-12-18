@@ -73,7 +73,17 @@ pub fn load(e: &mut Emu, data: &[u8], name: &str, path: &str) -> Result<Loaded, 
     let dir = |i: usize| (u32_at(data, opt + 96 + 8 * i), u32_at(data, opt + 96 + 8 * i + 4));
     let base = match e.vm.reserve(pref_base, image_size, 0x40) {
         Some(b) => b,
-        None => e.vm.reserve(0, image_size, 0x40).ok_or("no address space for image")?,
+        None => {
+            let blocking: Vec<String> = e
+                .vm
+                .regions
+                .range(..pref_base.saturating_add(image_size))
+                .filter(|(&b, &(s, _))| b + s > pref_base)
+                .map(|(b, (s, _))| format!("{b:#x}+{s:#x}"))
+                .collect();
+            e.log(&format!("{name}: preferred base {pref_base:#x}+{image_size:#x} is taken by {}", blocking.join(", ")));
+            e.vm.reserve(0, image_size, 0x40).ok_or("no address space for image")?
+        }
     };
     e.g.fill(base, image_size, 0);
     e.g.write(base, &data[..header_size.min(data.len() as u32) as usize]);

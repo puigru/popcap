@@ -2,6 +2,7 @@
 //! runs API implementations (synchronous or async continuations).
 
 pub mod advapi32;
+pub mod compat;
 pub mod crt;
 pub mod gdi32;
 pub mod helper;
@@ -124,6 +125,7 @@ fn registry() -> &'static Registry {
         winmm::register(&mut r);
         misc::register(&mut r);
         crt::register(&mut r);
+        compat::register(&mut r);
         crate::gfx::register(&mut r);
         r
     })

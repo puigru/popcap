@@ -773,7 +773,11 @@ impl<'a> Ops<'a> {
             }
             OpKind::Immediate8 | OpKind::Immediate16 | OpKind::Immediate32 | OpKind::Immediate8to16
             | OpKind::Immediate8to32 => b.c((self.ins.immediate(i) as u32) & mask(w)),
-            k => panic!("operand kind {k:?}"),
+            // far pointers and the like: the instruction becomes UNIMPLEMENTED
+            _ => {
+                b.bad_register = Some(Register::None);
+                b.c(0)
+            }
         }
     }
     fn write(&mut self, b: &mut Builder, i: u32, w: u32, v: V) {
@@ -783,7 +787,7 @@ impl<'a> Ops<'a> {
                 let a = self.addr(b);
                 b.gstore(w, a, v)
             }
-            k => panic!("write to operand kind {k:?}"),
+            _ => b.bad_register = Some(Register::None),
         }
     }
 }

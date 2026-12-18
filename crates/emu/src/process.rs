@@ -123,7 +123,8 @@ impl Emu {
     pub fn new(host: Box<dyn Host>, vfs: Vfs) -> Emu {
         let g = Guest::allocate(GUEST_SIZE);
         let mut vm = Vm::default();
-        vm.reserve(0, 0, 0);
+        // the null page range (addr 0 in reserve() means "anywhere", so insert it directly)
+        vm.regions.insert(0, (MISC_BASE, 0));
         vm.reserve(MISC_BASE, NATIVE_BASE - MISC_BASE, 4).unwrap();
         vm.reserve(NATIVE_BASE, MISC_END - NATIVE_BASE, 0x20).unwrap();
         vm.reserve(THUNK_BASE, GUEST_SIZE - THUNK_BASE, 0x20).unwrap();

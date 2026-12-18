@@ -1472,6 +1472,13 @@ fn get_proc_address(e: &mut Emu, h: u32, name_ptr: u32) -> u32 {
             return e.thunk_for(&m.name, &name);
         }
         e.log(&format!("GetProcAddress({}, {name}): not emulated", m.name));
+        // Outside KERNEL32 (whose callers probe for optional functions such
+        // as FlsAlloc), hand out a thunk that reports the missing API only if
+        // it is ever called: packed DLLs resolve their whole import list
+        // this way and give up on the first failure.
+        if m.name != "KERNEL32.DLL" && name_ptr >= 0x10000 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '@') {
+            return e.thunk_for(&m.name, &name);
+        }
         set_last_error(e, 127);
         return 0;
     }

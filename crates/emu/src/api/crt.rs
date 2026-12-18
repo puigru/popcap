@@ -26,6 +26,7 @@ fn bytes0(e: &Emu, p: u32) -> Vec<u8> {
 }
 
 pub fn register(r: &mut Registry) {
+    register_more(r);
     r.cdecl(C, "malloc", |e, a| Ret::V(e.heap.alloc(&e.g, &mut e.vm, a.get(0), false).unwrap_or(0)));
     r.cdecl(C, "calloc", |e, a| Ret::V(e.heap.alloc(&e.g, &mut e.vm, a.get(0).wrapping_mul(a.get(1)), true).unwrap_or(0)));
     r.cdecl(C, "free", |e, a| {
@@ -206,6 +207,147 @@ pub fn register(r: &mut Registry) {
 
 fn arg_f64(e: &Emu, a: &Args, i: usize) -> f64 {
     e.g.f64(a.addr(i))
+}
+
+/// The rest of the commonly used C runtime (older bass.dll builds resolve
+/// these by name at load time).
+fn register_more(r: &mut Registry) {
+    r.cdecl(C, "memcmp", |e, a| {
+        let n = a.get(2) as usize;
+        let (x, y) = (e.g.slice(a.get(0), n).to_vec(), e.g.slice(a.get(1), n));
+        Ret::V(x.as_slice().cmp(y) as i32 as u32)
+    });
+    r.cdecl(C, "strcmp", |e, a| {
+        let (x, y) = (bytes0(e, a.get(0)), bytes0(e, a.get(1)));
+        Ret::V(x.cmp(&y) as i32 as u32)
+    });
+    r.cdecl(C, "strncmp", |e, a| {
+        let n = a.get(2) as usize;
+        let (x, y) = (bytes0(e, a.get(0)), bytes0(e, a.get(1)));
+        let (x, y) = (&x[..x.len().min(n)], &y[..y.len().min(n)]);
+        Ret::V(x.cmp(y) as i32 as u32)
+    });
+    r.cdecl(C, "strcpy", |e, a| {
+        let s = bytes0(e, a.get(1));
+        e.g.write(a.get(0), &s);
+        Ret::V(a.get(0))
+    });
+    r.cdecl(C, "strncpy", |e, a| {
+        let n = a.get(2) as usize;
+        let mut s = bytes0(e, a.get(1));
+        s.resize(n, 0);
+        e.g.write(a.get(0), &s[..n]);
+        Ret::V(a.get(0))
+    });
+    r.cdecl(C, "strcat", |e, a| {
+        let d = e.g.cstr(a.get(0)).len() as u32;
+        let s = bytes0(e, a.get(1));
+        e.g.write(a.get(0) + d, &s);
+        Ret::V(a.get(0))
+    });
+    r.cdecl(C, "_strlwr", |e, a| {
+        let s: Vec<u8> = bytes0(e, a.get(0)).iter().map(|c| c.to_ascii_lowercase()).collect();
+        e.g.write(a.get(0), &s);
+        Ret::V(a.get(0))
+    });
+    r.cdecl(C, "_strupr", |e, a| {
+        let s: Vec<u8> = bytes0(e, a.get(0)).iter().map(|c| c.to_ascii_uppercase()).collect();
+        e.g.write(a.get(0), &s);
+        Ret::V(a.get(0))
+    });
+    r.cdecl(C, "tolower", |_, a| Ret::V((a.get(0) as u8).to_ascii_lowercase() as u32 | (a.get(0) & !0xFF)));
+    r.cdecl(C, "toupper", |_, a| Ret::V((a.get(0) as u8).to_ascii_uppercase() as u32 | (a.get(0) & !0xFF)));
+    r.cdecl(C, "isdigit", |_, a| Ret::V((a.get(0) < 128 && (a.get(0) as u8).is_ascii_digit()) as u32 * 4));
+    r.cdecl(C, "isspace", |_, a| Ret::V((a.get(0) < 128 && (a.get(0) as u8 == b' ' || (9..=13).contains(&a.get(0)))) as u32 * 8));
+    r.cdecl(C, "isalpha", |_, a| Ret::V((a.get(0) < 128 && (a.get(0) as u8).is_ascii_alphabetic()) as u32 * 0x103));
+    r.cdecl(C, "abs", |_, a| Ret::V(a.i(0).wrapping_abs() as u32));
+    r.cdecl(C, "labs", |_, a| Ret::V(a.i(0).wrapping_abs() as u32));
+    r.cdecl(C, "atoi", |e, a| {
+        let s = e.g.cstr(a.get(0));
+        let t = s.trim_start();
+        let end = t.char_indices().find(|&(i, c)| !(c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+')))).map_or(t.len(), |(i, _)| i);
+        Ret::V(t[..end].parse::<i64>().unwrap_or(0) as i32 as u32)
+    });
+    r.cdecl(C, "atol", |e, a| {
+        let s = e.g.cstr(a.get(0));
+        let t = s.trim_start();
+        let end = t.char_indices().find(|&(i, c)| !(c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+')))).map_or(t.len(), |(i, _)| i);
+        Ret::V(t[..end].parse::<i64>().unwrap_or(0) as i32 as u32)
+    });
+    r.cdecl(C, "atof", |e, a| {
+        let s = e.g.cstr(a.get(0));
+        let t = s.trim_start();
+        let end = t.char_indices().find(|&(i, c)| !(c.is_ascii_digit() || c == '.' || c == 'e' || c == 'E' || ((i == 0 || t[..i].ends_with(['e', 'E'])) && (c == '-' || c == '+')))).map_or(t.len(), |(i, _)| i);
+        Ret::F64(t[..end].parse::<f64>().unwrap_or(0.0))
+    });
+    // x87 control word: (new & mask) | (old & ~mask); the MSVC "abstract" bits
+    // match the hardware for rounding (RC) and precision (PC) in practice
+    // enough for these callers, which set 53-bit precision / round-to-nearest.
+    fn control87(e: &mut Emu, a: &Args) -> Ret {
+        let cpu = e.thread().cpu;
+        let p = (cpu + x86jit::abi::FPU_CW) as usize as *mut u32;
+        let old = unsafe { *p } & 0xFFFF;
+        let (new, mask) = (a.get(0), a.get(1));
+        // abstract -> hardware: RC (0x300 <-> 0xC00), PC (0x30000 <-> 0x300)
+        let to_hw = |v: u32| ((v & 0x300) << 2) | ((v >> 16) & 0x3) << 8 | (v & 0x3F ^ 0x3F);
+        let from_hw = |v: u32| ((v & 0xC00) >> 2) | (((v >> 8) & 3) << 16) | (v & 0x3F ^ 0x3F);
+        let cur = from_hw(old);
+        let next = (new & mask) | (cur & !mask);
+        unsafe { *p = to_hw(next) | 0x40 };
+        Ret::V(next)
+    }
+    r.cdecl(C, "_control87", control87);
+    r.cdecl(C, "_controlfp", control87);
+    r.cdecl(C, "_clearfp", |_, _| Ret::V(0));
+    r.cdecl(C, "_fpreset", |_, _| Ret::V(0));
+    r.cdecl(C, "fabs", |e, a| Ret::F64(arg_f64(e, a, 0).abs()));
+    r.cdecl(C, "sin", |e, a| Ret::F64(arg_f64(e, a, 0).sin()));
+    r.cdecl(C, "cos", |e, a| Ret::F64(arg_f64(e, a, 0).cos()));
+    r.cdecl(C, "tan", |e, a| Ret::F64(arg_f64(e, a, 0).tan()));
+    r.cdecl(C, "atan", |e, a| Ret::F64(arg_f64(e, a, 0).atan()));
+    r.cdecl(C, "atan2", |e, a| Ret::F64(arg_f64(e, a, 0).atan2(arg_f64(e, a, 2))));
+    r.cdecl(C, "exp", |e, a| Ret::F64(arg_f64(e, a, 0).exp()));
+    r.cdecl(C, "log", |e, a| Ret::F64(arg_f64(e, a, 0).ln()));
+    r.cdecl(C, "log10", |e, a| Ret::F64(arg_f64(e, a, 0).log10()));
+    r.cdecl(C, "pow", |e, a| Ret::F64(arg_f64(e, a, 0).powf(arg_f64(e, a, 2))));
+    r.cdecl(C, "fmod", |e, a| Ret::F64(arg_f64(e, a, 0) % arg_f64(e, a, 2)));
+    r.cdecl(C, "_CItan", |e, _| {
+        let v = fpu_pop(e);
+        Ret::F64(v.tan())
+    });
+    r.cdecl(C, "_CIatan", |e, _| {
+        let v = fpu_pop(e);
+        Ret::F64(v.atan())
+    });
+    r.cdecl(C, "_CIfmod", |e, _| {
+        let y = fpu_pop(e);
+        let x = fpu_pop(e);
+        Ret::F64(x % y)
+    });
+    r.cdecl(C, "time", |e, a| {
+        let t = (e.host.unix_ms() / 1000.0) as u32;
+        if a.get(0) != 0 {
+            e.g.w32(a.get(0), t);
+        }
+        Ret::V(t)
+    });
+    r.cdecl(C, "clock", |e, _| Ret::V(e.host.now_ms() as u32));
+    r.cdecl(C, "_purecall", |e, _| {
+        e.stop("pure virtual function call".into());
+        Ret::V(0)
+    });
+    r.cdecl(C, "_errno", |e, _| {
+        let tag = "crt:errno".to_string();
+        let p = match e.string_cache.get(&tag) {
+            Some(&p) => p,
+            None => {
+                let p = e.alloc(4);
+                e.string_cache.insert(tag, p);
+                p
+            }
+        };
+        Ret::V(p)
+    });
 }
 
 pub fn fpu_pop(e: &mut Emu) -> f64 {
