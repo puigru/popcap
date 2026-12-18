@@ -11,6 +11,9 @@ const fs = require("fs"); const d = process.argv[1];
 const f = fs.readdirSync(d).filter(x => x.endsWith(".bgra")).sort();
 const meta = JSON.parse(fs.readFileSync(d + "/frame.meta"));
 const crop = (n) => { const b = fs.readFileSync(d + "/" + n); let s = 0; for (let y = 62; y < 80; y++) for (let x = 25; x < 75; x++) s += b[y * meta.pitch + x * 4]; return s; };
-const first = f.find(x => Number(x.match(/\d+/)[0]) >= 3200);
+// reference: the frame shown shortly before the planting click at 62 s of 70 s
+const num = (x) => Number(x.match(/\d+/)[0]);
+const last = num(f[f.length - 1]);
+const first = f.find(x => num(x) >= last * 58 / 70);
 console.log(f.length > 1 && crop(f[f.length - 1]) !== crop(first) ? "planted" : "not planted");
 ' "$2"
