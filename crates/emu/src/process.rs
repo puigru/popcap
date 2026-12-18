@@ -235,6 +235,11 @@ impl Emu {
             ("OLEAUT32.DLL", "#7") => "SysStringLen",
             ("OLEAUT32.DLL", "#8") => "VariantInit",
             ("OLEAUT32.DLL", "#9") => "VariantClear",
+            // DSOUND.DLL exports by ordinal
+            ("DSOUND.DLL", "#1") => "DirectSoundCreate",
+            ("DSOUND.DLL", "#2") => "DirectSoundEnumerateA",
+            ("DSOUND.DLL", "#6") => "DirectSoundCaptureEnumerateA",
+            ("DSOUND.DLL", "#11") => "DirectSoundCreate8",
             _ => name,
         };
         let key = (dllu, name.to_string());
