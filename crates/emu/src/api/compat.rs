@@ -347,6 +347,62 @@ fn load_string(e: &Emu, module: u32, id: u32) -> Option<String> {
 }
 
 fn register_more(r: &mut Registry) {
+    // ---------------------------------------------- shell folders, version info
+    const APPDATA: &str = "C:\\Documents and Settings\\All Users\\Application Data";
+    for dll in ["SHELL32.DLL", "SHFOLDER.DLL"] {
+        r.sync(dll, "SHGetFolderPathW", 5, |e, a| {
+            e.g.put_wstr(a.get(4), APPDATA, 260);
+            Ret::V(0)
+        });
+    }
+    r.sync("SHELL32.DLL", "SHGetSpecialFolderPathA", 4, |e, a| {
+        e.g.put_cstr(a.get(1), APPDATA, 260);
+        Ret::V(1)
+    });
+    // no version resources are reported (callers fall back to defaults)
+    r.sync("VERSION.DLL", "GetFileVersionInfoSizeW", 2, |e, _| {
+        set_last_error(e, 1813); // ERROR_RESOURCE_TYPE_NOT_FOUND
+        Ret::V(0)
+    });
+    r.sync("VERSION.DLL", "GetFileVersionInfoA", 4, |_, _| Ret::V(0));
+    r.sync("VERSION.DLL", "GetFileVersionInfoW", 4, |_, _| Ret::V(0));
+    r.sync("VERSION.DLL", "VerQueryValueA", 4, |_, _| Ret::V(0));
+    r.sync("VERSION.DLL", "VerQueryValueW", 4, |_, _| Ret::V(0));
+    // -------------------------------------------------------- OLE / automation
+    r.sync("OLE32.DLL", "RegisterDragDrop", 2, |_, _| Ret::V(0));
+    r.sync("OLE32.DLL", "RevokeDragDrop", 1, |_, _| Ret::V(0));
+    r.sync("OLEAUT32.DLL", "VariantInit", 1, |e, a| {
+        e.g.fill(a.get(0), 16, 0);
+        Ret::V(0)
+    });
+    // ------------------------------------------------------ user32 char case
+    fn map_chars(e: &mut Emu, p: u32, n: Option<u32>, upper: bool) -> u32 {
+        // a pointer below 0x10000 is a single character in the low word
+        if p < 0x10000 && n.is_none() {
+            let c = p as u8;
+            return if upper { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() } as u32;
+        }
+        let len = n.unwrap_or_else(|| e.g.cstr(p).len() as u32);
+        for i in 0..len {
+            let c = e.g.u8(p + i);
+            e.g.w8(p + i, if upper { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() });
+        }
+        if n.is_some() { len } else { p }
+    }
+    r.sync(U, "CharLowerA", 1, |e, a| Ret::V(map_chars(e, a.get(0), None, false)));
+    r.sync(U, "CharUpperA", 1, |e, a| Ret::V(map_chars(e, a.get(0), None, true)));
+    r.sync(U, "CharLowerBuffA", 2, |e, a| Ret::V(map_chars(e, a.get(0), Some(a.get(1)), false)));
+    r.sync(U, "CharUpperBuffA", 2, |e, a| Ret::V(map_chars(e, a.get(0), Some(a.get(1)), true)));
+    // ----------------------------------------------------- kernel32 file I/O
+    // all file I/O completes synchronously: report the request's size
+    r.sync(K, "GetOverlappedResult", 4, |e, a| {
+        let ov = a.get(1);
+        if a.get(2) != 0 {
+            let n = if ov != 0 { e.g.u32(ov + 4) } else { 0 };
+            e.g.w32(a.get(2), n);
+        }
+        Ret::V(1)
+    });
     // ---------------------------------------------------------------- user32
     r.sync(U, "SetMenu", 2, |_, _| Ret::V(1));
     r.sync(U, "GetMenu", 1, |_, _| Ret::V(0));
