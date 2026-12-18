@@ -227,6 +227,7 @@ pub fn register(r: &mut Registry) {
         match e.threads.get_mut(&tid) {
             Some(t) => {
                 t.apcs.push_back((a.get(0), a.get(2)));
+                e.signal_gen += 1;
                 Ret::V(1)
             }
             None => Ret::V(0),
@@ -477,6 +478,7 @@ pub fn register(r: &mut Registry) {
         if let Some(Object::Event { signaled, .. }) = e.objects.get(a.get(0)) {
             *signaled = true;
         }
+        e.signal_gen += 1;
         Ret::V(1)
     });
     r.sync(K, "ResetEvent", 1, |e, a| {
@@ -496,10 +498,12 @@ pub fn register(r: &mut Registry) {
                 *owner = 0;
             }
         }
+        e.signal_gen += 1;
         Ret::V(1)
     });
     r.sync(K, "CreateSemaphoreA", 4, |e, a| Ret::V(e.objects.add(Object::Semaphore { count: a.i(1), max: a.i(2) })));
     r.sync(K, "ReleaseSemaphore", 3, |e, a| {
+        e.signal_gen += 1;
         if let Some(Object::Semaphore { count, max }) = e.objects.get(a.get(0)) {
             let prev = *count;
             *count = (*count + a.i(1)).min(*max);
@@ -567,6 +571,7 @@ pub fn register(r: &mut Registry) {
         }
     });
     r.sync(K, "ExitThread", 1, |e, a| {
+        e.signal_gen += 1;
         e.thread().exited = Some(a.get(0));
         Ret::Stop(abi::THREAD_EXIT)
     });
@@ -1253,6 +1258,7 @@ fn complete_overlapped(e: &mut Emu, ov: u32, n: u32) {
     if let Some(Object::Event { signaled, .. }) = e.objects.get(ev) {
         *signaled = true;
     }
+    e.signal_gen += 1;
 }
 
 fn create_named(e: &mut Emu, name_ptr: u32, obj: Object) -> Ret {

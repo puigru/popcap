@@ -211,7 +211,7 @@ fn schedule(delay: f64) {
     set_timeout(f.unchecked_ref(), delay.max(0.0));
 }
 
-fn thread_ready(t: &emu::thread::Thread, now: f64) -> bool {
+fn thread_ready(t: &emu::thread::Thread, now: f64, gen: u64) -> bool {
     if t.exited.is_some() || t.suspend_count > 0 {
         return false;
     }
@@ -219,7 +219,8 @@ fn thread_ready(t: &emu::thread::Thread, now: f64) -> bool {
         Wait::None | Wait::Frame => true,
         Wait::Until(d) => now >= d,
         Wait::Message(d) => !t.messages.is_empty() || d.is_some_and(|d| now >= d),
-        Wait::Objects(_) => true, // re-check by retrying the wait
+        // retry the wait only once an object changed state or the time is up
+        Wait::Objects(d) => t.wait_gen != gen || d.is_some_and(|d| now >= d),
     }
 }
 
@@ -252,12 +253,12 @@ fn tick() {
             if t.exited.is_some() {
                 continue;
             }
-            if thread_ready(t, now) && pick.is_none() {
+            if thread_ready(t, now, e.signal_gen) && pick.is_none() {
                 pick = Some(tid);
             }
             match t.wait {
                 Wait::Until(d) | Wait::Message(Some(d)) => earliest = earliest.min(d),
-                Wait::Objects(_) => earliest = earliest.min(now + 1.0),
+                Wait::Objects(Some(d)) => earliest = earliest.min(d),
                 _ => {}
             }
         }
@@ -311,6 +312,7 @@ fn thread_finished(tid: u32, code: u32) {
                 t.exited = Some(0);
             }
         }
+        e.signal_gen += 1;
         if code != x86jit::abi::THREAD_EXIT && e.stopped.is_none() {
             e.stop(format!("thread {tid:#x} ended with {code:#x}"));
         }

@@ -80,6 +80,9 @@ pub struct Emu {
     pub exit_code: Option<u32>,
     pub heaps_created: u32,
     pub named: HashMap<String, u32>,
+    /// incremented whenever a waitable object may have become signalled
+    /// (SetEvent, ReleaseMutex/Semaphore, thread exit, I/O completion)
+    pub signal_gen: u64,
     pub string_cache: HashMap<String, u32>,
     pub trace_files: bool,
     pub rand_state: u32,
@@ -168,6 +171,7 @@ impl Emu {
             exit_code: None,
             heaps_created: 0,
             named: HashMap::new(),
+            signal_gen: 0,
             string_cache: HashMap::new(),
             trace_files: false,
             rand_state: 1,

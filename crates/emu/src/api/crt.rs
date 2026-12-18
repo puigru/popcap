@@ -181,10 +181,12 @@ pub fn register(r: &mut Registry) {
         Ret::V(e.objects.add(super::Object::Thread(tid)))
     });
     r.cdecl(C, "_endthread", |e, _| {
+        e.signal_gen += 1;
         e.thread().exited = Some(0);
         Ret::Stop(x86jit::abi::THREAD_EXIT)
     });
     r.cdecl(C, "_endthreadex", |e, a| {
+        e.signal_gen += 1;
         e.thread().exited = Some(a.get(0));
         Ret::Stop(x86jit::abi::THREAD_EXIT)
     });

@@ -469,6 +469,7 @@ fn register_batch2(r: &mut Registry) {
         if let Some(t) = e.threads.get_mut(&tid) {
             t.exited = Some(a.get(1));
         }
+        e.signal_gen += 1;
         Ret::V(1)
     });
     r.sync(K, "SetConsoleCtrlHandler", 2, |_, _| Ret::V(1));

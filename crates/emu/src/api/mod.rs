@@ -381,10 +381,16 @@ pub fn dispatch(cpu: u32, raw_id: u32) -> u32 {
             t.callback_result = Some(eax);
             t.wait = Wait::None;
             let Some(def) = e.thunks[pid as usize].def else { return Err(abi::PROCESS_EXIT) };
+            if e.trace_api.contains("resumes") {
+                *e.stats.api_counts.entry(format!("callback:{}", e.thunks[pid as usize].name)).or_default() += 1;
+            }
             return Ok((def, fut));
         }
         if resume {
             // returning from a wait: continue the innermost pending call
+            if e.trace_api.contains("resumes") {
+                *e.stats.api_counts.entry(format!("resume:{}", e.thunks[id as usize].name)).or_default() += 1;
+            }
             let t = e.thread();
             t.wait = Wait::None;
             if let Some(p) = t.pending.last_mut() {
@@ -415,6 +421,8 @@ pub fn dispatch(cpu: u32, raw_id: u32) -> u32 {
                 let args = read_args(e, esp, def.nargs);
                 let r = f(e, &args);
                 if let Ret::Block(w) = r {
+                    let g = e.signal_gen;
+                    e.thread().wait_gen = g;
                     e.thread().wait = w;
                     return Err(abi::HOST_BLOCK);
                 }
@@ -448,6 +456,7 @@ pub fn dispatch(cpu: u32, raw_id: u32) -> u32 {
             finish(e, cpu, &def, r)
         }
         Poll::Pending => {
+            let gen = e.signal_gen;
             let t = e.thread();
             if let Some(p) = t.pending.last_mut() {
                 p.fut = Some(fut);
@@ -475,6 +484,7 @@ pub fn dispatch(cpu: u32, raw_id: u32) -> u32 {
                 }
                 Some(Request::Block(w)) => {
                     t.wait = w;
+                    t.wait_gen = gen;
                     abi::HOST_BLOCK
                 }
                 None => {

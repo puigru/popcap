@@ -71,6 +71,9 @@ pub struct Thread {
     pub frame_pending: bool,
     /// queued user APCs (function, data)
     pub apcs: VecDeque<(u32, u32)>,
+    /// Emu::signal_gen when the thread blocked: a Wait::Objects waiter is
+    /// retried only after some object changed state (or its deadline passed)
+    pub wait_gen: u64,
 }
 
 impl Thread {
@@ -99,6 +102,7 @@ impl Thread {
             deadline: None,
             frame_pending: false,
             apcs: VecDeque::new(),
+            wait_gen: 0,
         };
         t.set_u32(abi::FPU_CW, 0x27F);
         t.set_u32(abi::CPU_BUDGET, 100_000);
