@@ -238,6 +238,78 @@ impl Inst {
             _ => false,
         }
     }
+
+    /// Rewrite every value (defined or used) through "f".
+    pub fn map_values(&mut self, f: &impl Fn(V) -> V) {
+        use Inst::*;
+        match self {
+            I32(d, _) | I64(d, _) | F64(d, _) | GetReg(d, _) | GetFlag(d, _) => *d = f(*d),
+            SetReg(_, v) | SetFlag(_, v) => *v = f(*v),
+            Un(d, _, v) | Cvt(d, _, v) | FUn(d, _, v) => {
+                *d = f(*d);
+                *v = f(*v);
+            }
+            Bin(d, _, a, b) | Bin64(d, _, a, b) | FBin(d, _, a, b) | FCmp(d, _, a, b) => {
+                *d = f(*d);
+                *a = f(*a);
+                *b = f(*b);
+            }
+            Select(d, _, c, a, b) => {
+                *d = f(*d);
+                *c = f(*c);
+                *a = f(*a);
+                *b = f(*b);
+            }
+            Load(d, _, _, a, _) => {
+                *d = f(*d);
+                *a = f(*a);
+            }
+            Store(_, _, a, _, v) => {
+                *a = f(*a);
+                *v = f(*v);
+            }
+            Helper(d, _, a, b) => {
+                if let Some(d) = d {
+                    *d = f(*d);
+                }
+                *a = f(*a);
+                *b = f(*b);
+            }
+            Guard(c, ..) => *c = f(*c),
+            StrOp { .. } => {}
+            Smc { start, end, .. } => {
+                *start = f(*start);
+                if let Some(e) = end {
+                    *e = f(*e);
+                }
+            }
+        }
+    }
+}
+
+impl Term {
+    /// Rewrite the values a terminator uses through "f".
+    pub fn map_values(&mut self, f: &impl Fn(V) -> V) {
+        match self {
+            Term::Branch(c, ..) => *c = f(*c),
+            Term::Call { target: CallTarget::Indirect(v), .. } => *v = f(*v),
+            Term::Return(v) | Term::JumpInd(v) | Term::Switch(v, _) => *v = f(*v),
+            _ => {}
+        }
+    }
+    /// Rewrite the guest block addresses a terminator branches to.
+    pub fn map_targets(&mut self, f: &impl Fn(u32) -> u32) {
+        match self {
+            Term::Jump(a) => *a = f(*a),
+            Term::Branch(_, a, b) => {
+                *a = f(*a);
+                *b = f(*b);
+            }
+            Term::Call { ret, .. } => *ret = f(*ret),
+            Term::Switch(_, t) => t.iter_mut().for_each(|a| *a = f(*a)),
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -289,6 +361,8 @@ pub struct Function {
     /// (hand-written CRT code: "call check; call next" where "next" starts
     /// with a conditional jump).  Flags are live across calls to these.
     pub flag_entry_calls: std::collections::BTreeSet<u32>,
+    /// guest code copied into this function by the inliner: (start, end) ranges
+    pub inlined_ranges: Vec<(u32, u32)>,
 }
 
 impl Function {

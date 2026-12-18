@@ -664,6 +664,7 @@ pub fn lift_function(cfg: &FunctionCfg, smc: bool) -> Result<Function, String> {
         flag_return: false,
         unimplemented: Vec::new(),
         flag_entry_calls: Default::default(),
+        inlined_ranges: Vec::new(),
     };
     let leaders: Vec<u32> = cfg.leaders.iter().copied().filter(|l| cfg.insns.contains_key(l)).collect();
     for &start in &leaders {

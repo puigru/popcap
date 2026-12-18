@@ -381,6 +381,7 @@ impl Emu {
             lookup_cache: Some(self.lookup_cache.as_ptr() as usize as u32),
             no_opt: self.no_opt_for(addr),
             tier_counter: None,
+            inline: !self.trace_api.contains("noinline"),
         };
         // hot counter for tiering up (not for self-modifying code or traced runs)
         if self.tier2_threshold > 0 && opts.smc_bitmap.is_none() && !opts.trace_blocks && self.tier_next < TIER_SLOTS && !self.tier2_done.contains(&addr) {
@@ -397,7 +398,14 @@ impl Emu {
         }
         let idx = self.host.install_function(&wasm)?;
         self.code.insert(addr, idx);
-        let ranges: Vec<(u32, u32)> = f.blocks.values().map(|b| (b.addr, b.end)).collect();
+        // guest code this translation depends on (its own blocks and inlined callees)
+        let ranges: Vec<(u32, u32)> = f
+            .blocks
+            .values()
+            .filter(|b| b.addr < x86jit::inline::INLINE_BASE)
+            .map(|b| (b.addr, b.end))
+            .chain(f.inlined_ranges.iter().copied())
+            .collect();
         for &(s, e) in &ranges {
             for p in (s >> 12)..=((e.max(s + 1) - 1) >> 12) {
                 if let Some(x) = self.code_pages.get_mut(p as usize) {
@@ -445,6 +453,7 @@ impl Emu {
             lookup_cache: Some(self.lookup_cache.as_ptr() as usize as u32),
             no_opt: self.no_opt_for(addr),
             tier_counter: None,
+            inline: !self.trace_api.contains("noinline"),
         };
         let f = match x86jit::translate(&GuestCode { emu: self }, addr, &opts) {
             Ok(f) => f,

@@ -16,6 +16,7 @@
 
 pub mod abi;
 pub mod cfg;
+pub mod inline;
 pub mod ir;
 pub mod lift;
 pub mod llvm;
@@ -46,6 +47,9 @@ pub struct Options {
     /// Host address of this function's hot counter: decremented at entry and
     /// on loop back edges; reaching zero calls helper TIER_UP(entry) once.
     pub tier_counter: Option<u32>,
+    /// Inline small leaf functions at direct call sites (see [inline]).
+    /// Not used together with self-modifying-code checks.
+    pub inline: bool,
 }
 
 impl Default for Options {
@@ -59,6 +63,7 @@ impl Default for Options {
             lookup_cache: None,
             no_opt: false,
             tier_counter: None,
+            inline: true,
         }
     }
 }
@@ -74,6 +79,9 @@ pub fn translate(src: &dyn CodeSource, entry: u32, opts: &Options) -> Result<Fun
                 f.flag_entry_calls.insert(t);
             }
         }
+    }
+    if opts.inline && opts.smc_bitmap.is_none() {
+        f.inlined_ranges = inline::inline_leaf_calls(&mut f, src);
     }
     if !opts.no_opt {
         opt::optimize(&mut f);

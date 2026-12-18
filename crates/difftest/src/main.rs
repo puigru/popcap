@@ -298,6 +298,94 @@ fn g_stack(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
         _ => { a.push(r.val() as i32)?; a.pop(r.pick(&R32)) }
     }
 }
+/// Calls to small leaf helpers placed after the snippet code (the harness
+/// can only run them if the translator inlines the call).
+fn g_call(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    let mut f = a.create_label();
+    let mut done = a.create_label();
+    let kind = r.below(5);
+    match kind {
+        0 => {
+            // stdcall with two stack arguments
+            a.push(r.pick(&R32))?;
+            a.push(r.val() as i32)?;
+            a.call(f)?;
+        }
+        1 => {
+            // the MSVC _allmul helper: (a_lo, a_hi, b_lo, b_hi), ret 16
+            for _ in 0..4 {
+                a.push(r.pick(&R32))?;
+            }
+            a.call(f)?;
+        }
+        2 => {
+            // flags produced by the callee are read by the caller
+            a.call(f)?;
+            a.setb(dl)?;
+            a.setz(bl)?;
+        }
+        _ => a.call(f)?,
+    }
+    a.jmp(done)?;
+    a.set_label(&mut f)?;
+    match kind {
+        0 => {
+            a.mov(eax, dword_ptr(esp + 4))?;
+            a.add(eax, dword_ptr(esp + 8))?;
+            a.ret_1(8)?;
+        }
+        1 => {
+            let mut big = a.create_label();
+            a.mov(eax, dword_ptr(esp + 8))?;
+            a.mov(ecx, dword_ptr(esp + 0x10))?;
+            a.or(ecx, eax)?;
+            a.mov(ecx, dword_ptr(esp + 0xc))?;
+            a.jne(big)?;
+            a.mov(eax, dword_ptr(esp + 4))?;
+            a.mul(ecx)?;
+            a.ret_1(0x10)?;
+            a.set_label(&mut big)?;
+            a.push(ebx)?;
+            a.mul(ecx)?;
+            a.mov(ebx, eax)?;
+            a.mov(eax, dword_ptr(esp + 8))?;
+            a.mul(dword_ptr(esp + 0x14))?;
+            a.add(ebx, eax)?;
+            a.mov(eax, dword_ptr(esp + 8))?;
+            a.mul(ecx)?;
+            a.add(edx, ebx)?;
+            a.pop(ebx)?;
+            a.ret_1(0x10)?;
+        }
+        2 => {
+            a.cmp(eax, ecx)?;
+            a.ret()?;
+        }
+        3 => {
+            let mut skip = a.create_label();
+            a.test(ecx, ecx)?;
+            a.jz(skip)?;
+            a.neg(eax)?;
+            a.set_label(&mut skip)?;
+            a.lea(eax, dword_ptr(eax + ecx * 2 + 7))?;
+            a.ret()?;
+        }
+        _ => {
+            // a loop inside the callee
+            let mut top = a.create_label();
+            a.and(ecx, 7)?;
+            a.inc(ecx)?;
+            a.set_label(&mut top)?;
+            a.add(eax, ecx)?;
+            a.dec(ecx)?;
+            a.jnz(top)?;
+            a.ret()?;
+        }
+    }
+    a.set_label(&mut done)?;
+    a.nop()
+}
+
 fn g_string(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
     a.lea(esi, dword_ptr(ebp + r.below(0x40) as i32))?;
     a.lea(edi, dword_ptr(ebp + 0x80 + r.below(0x40) as i32))?;
@@ -478,6 +566,7 @@ fn g_fpu_deep(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
 
 const GENS: &[(&str, Gen)] = &[
     ("fpumem", g_fpu_mem), ("misc", g_misc),
+    ("call", g_call),
     ("add", g_add), ("or", g_or), ("adc", g_adc), ("sbb", g_sbb), ("and", g_and), ("sub", g_sub), ("xor", g_xor),
     ("cmp", g_cmp), ("test", g_test), ("inc", g_inc), ("dec", g_dec), ("neg", g_neg), ("not", g_not),
     ("shl", g_shl), ("shr", g_shr), ("sar", g_sar), ("rol", g_rol), ("ror", g_ror), ("rcl", g_rcl), ("rcr", g_rcr),
