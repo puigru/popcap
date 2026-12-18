@@ -402,71 +402,7 @@ async fn qsort(a: Args) -> Ret {
     Ret::V(0)
 }
 
-/// printf formatting including floating point (%f %g %e).
-pub fn format_c(e: &Emu, fmt_ptr: u32, mut args: u32) -> String {
-    let fmt = e.g.cstr(fmt_ptr);
-    let mut out = String::new();
-    let mut it = fmt.chars().peekable();
-    while let Some(c) = it.next() {
-        if c != '%' {
-            out.push(c);
-            continue;
-        }
-        let mut spec = String::from("%");
-        while let Some(&d) = it.peek() {
-            if "-+ #0123456789.*lhI".contains(d) {
-                spec.push(d);
-                it.next();
-            } else {
-                break;
-            }
-        }
-        let Some(conv) = it.next() else { break };
-        let prec: Option<usize> = spec.split('.').nth(1).and_then(|p| p.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().ok());
-        match conv {
-            'f' | 'g' | 'e' | 'G' | 'E' => {
-                let v = e.g.f64(args);
-                args += 8;
-                out.push_str(&match conv {
-                    'f' => format!("{:.*}", prec.unwrap_or(6), v),
-                    'e' | 'E' => format!("{:.*e}", prec.unwrap_or(6), v),
-                    _ => format!("{}", v),
-                });
-            }
-            _ => {
-                // integer/string conversions: reuse the user32 formatter for one item
-                let one = format!("{spec}{conv}");
-                let tmp_fmt = one.clone();
-                let mut s = String::new();
-                let v = e.g.u32(args);
-                args += 4;
-                let _ = tmp_fmt;
-                s.push_str(&match conv {
-                    'd' | 'i' => (v as i32).to_string(),
-                    'u' => v.to_string(),
-                    'x' => format!("{v:x}"),
-                    'X' => format!("{v:X}"),
-                    'c' => char::from_u32(v & 0xFF).unwrap_or('?').to_string(),
-                    's' => e.g.cstr(v),
-                    'p' => format!("{v:08X}"),
-                    '%' => {
-                        args -= 4;
-                        "%".into()
-                    }
-                    _ => one,
-                });
-                let width: usize = spec.trim_start_matches('%').trim_start_matches(['-', '0', '+', ' ', '#']).split('.').next().unwrap_or("").parse().unwrap_or(0);
-                let pad = width.saturating_sub(s.len());
-                if spec.contains('-') {
-                    out.push_str(&s);
-                    out.extend(std::iter::repeat_n(' ', pad));
-                } else {
-                    let fillc = if spec[1..].starts_with('0') { '0' } else { ' ' };
-                    out.extend(std::iter::repeat_n(fillc, pad));
-                    out.push_str(&s);
-                }
-            }
-        }
-    }
-    out
+/// printf formatting (see printf.rs), as a byte-per-char string.
+pub fn format_c(e: &Emu, fmt_ptr: u32, args: u32) -> String {
+    super::printf::format(e, fmt_ptr, args).into_iter().map(|b| b as char).collect()
 }

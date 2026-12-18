@@ -8,6 +8,8 @@ pub mod gdi32;
 pub mod helper;
 pub mod kernel32;
 pub mod misc;
+pub mod printf;
+pub mod stdio;
 pub mod user32;
 pub mod wide;
 pub mod winmm;
@@ -139,6 +141,7 @@ fn registry() -> &'static Registry {
         winmm::register(&mut r);
         misc::register(&mut r);
         crt::register(&mut r);
+        stdio::register(&mut r);
         compat::register(&mut r);
         wide::register(&mut r);
         crate::gfx::register(&mut r);
@@ -406,7 +409,6 @@ pub fn dispatch(cpu: u32, raw_id: u32) -> u32 {
                 return Err(abi::PROCESS_EXIT);
             }
         }
-        let name = &e.thunks[id as usize].name;
         if let Some((addr, last)) = e.watch {
             let v = e.g.u32(addr);
             if v != last {

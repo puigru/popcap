@@ -1422,7 +1422,7 @@ fn sleep(e: &mut Emu, ms: u32) -> Ret {
     Ret::Block(Wait::Until(d))
 }
 
-fn create_file(e: &mut Emu, path: &str, access: u32, disposition: u32) -> Ret {
+pub(crate) fn create_file(e: &mut Emu, path: &str, access: u32, disposition: u32) -> Ret {
     let write = access & 0x4000_0000 != 0;
     let exists = e.vfs.exists_file(path);
     // 1 CREATE_NEW 2 CREATE_ALWAYS 3 OPEN_EXISTING 4 OPEN_ALWAYS 5 TRUNCATE_EXISTING

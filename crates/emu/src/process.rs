@@ -234,6 +234,9 @@ impl Emu {
             self.string_cache.insert("_adjust_fdiv".into(), p);
             return p;
         }
+        if dllu == "MSVCRT.DLL" && name == "_iob" {
+            return api::stdio::iob(self);
+        }
         let name = match (dllu.as_str(), name) {
             ("OLEAUT32.DLL", "#2") => "SysAllocString",
             ("OLEAUT32.DLL", "#4") => "SysAllocStringLen",
