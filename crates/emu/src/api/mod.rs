@@ -208,6 +208,8 @@ pub enum Object {
     Thread(u32),
     Mapping { file: Option<u32>, size: u32, view: u32 },
     RegKey(String),
+    /// WINMM mmio file: contents at guest `base`; `owned` when we allocated it
+    Mmio { base: u32, size: u32, pos: u32, owned: bool },
     Internet,
     Other(&'static str),
 }
