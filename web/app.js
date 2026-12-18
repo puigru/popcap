@@ -204,6 +204,7 @@ async function launch(bytes, entry, report) {
     saves,
     trace: params.get('trace') ?? '',
     tier2: params.get('tier2') !== '0',
+    sound: params.get('audio') !== '0',
     onLog: (s) => log(((performance.now() - t0) / 1000).toFixed(2).padStart(7) + ' ' + s),
     onPresent: (buffer, ptr, w, h, pitch) => {
       last = { buffer, ptr, w, h, pitch };
@@ -233,6 +234,15 @@ async function launch(bytes, entry, report) {
       return { ptr: last.ptr, w: last.w, h: last.h, pitch: last.pitch, detached: last.buffer.byteLength === 0, at: [px(10, 10), px(400, 300), px(700, 500)] };
     },
   };
+  // browsers start audio only after a user gesture
+  const audio = runtime.audio;
+  if (audio) {
+    const wake = () => audio.state !== 'running' && audio.resume();
+    wake();
+    canvas.addEventListener('pointerdown', wake);
+    canvas.addEventListener('keydown', wake);
+    $('#mute').onchange = () => (audio.muted = $('#mute').checked);
+  }
 
   // display-rate pacing: each animation frame releases threads waiting on vsync
   const tick = () => { if (running) { runtime.frame(); requestAnimationFrame(tick); } };

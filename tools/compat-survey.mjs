@@ -23,14 +23,19 @@ for (const e of catalog) {
 }
 for (const [base, { e }] of groups) {
   if (opt.only && !base.toLowerCase().includes(opt.only.toLowerCase())) continue;
+  // the CLI extracts the game folder's contents straight into OUTDIR
   const dir = path.join(work, base);
   const out = path.join(work, base + '-frames');
   fs.mkdirSync(out, { recursive: true });
-  if (!fs.existsSync(path.join(dir, e.game_dir, e.game_exe))) {
+  if (!fs.existsSync(path.join(dir, e.game_exe))) {
     execFileSync(path.join(root, 'target/release/popcap'), ['extract', path.join(installers, e.installer), dir], { stdio: 'ignore' });
   }
   const t0 = Date.now();
-  const r = spawnSync('timeout', [String(seconds + 60), 'node', path.join(root, 'web/run-node.mjs'), path.join(dir, e.game_dir), e.game_exe,
+  // run-node names the virtual game folder after the directory: use the real one
+  const gameDir = path.join(work, 'games', e.game_dir);
+  fs.mkdirSync(path.dirname(gameDir), { recursive: true });
+  if (!fs.existsSync(gameDir)) fs.symlinkSync(dir, gameDir);
+  const r = spawnSync('timeout', [String(seconds + 60), 'node', path.join(root, 'web/run-node.mjs'), gameDir, e.game_exe,
     '--seconds=' + seconds, '--out=' + out, '--frames=60', '--clicks=' + [seconds * 0.6, seconds * 0.8].map((t) => t.toFixed(0) + ',400,300').join(';')],
     { encoding: 'utf8', maxBuffer: 64 << 20 });
   const log = (r.stdout ?? '') + (r.stderr ?? '');

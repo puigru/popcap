@@ -39,6 +39,8 @@ struct Glue {
     slice_start: f64,
     callbacks: Object,
     finished: bool,
+    /// MessageChannel port: posting to it runs tick() as an unclamped macrotask
+    wake_port: JsValue,
 }
 
 thread_local! {
@@ -183,8 +185,18 @@ fn schedule(delay: f64) {
     if pending {
         return;
     }
+    if delay <= 0.0 {
+        // Thread switches are frequent (Sleep(0), short waits, slice ends):
+        // setTimeout(0) would add >= 1 ms (4 ms in browsers) of idle each time.
+        let port = glue(|g| g.wake_port.clone());
+        if let Ok(post) = Reflect::get(&port, &"postMessage".into()).and_then(|p| p.dyn_into::<Function>()) {
+            if post.call1(&port, &JsValue::NULL).is_ok() {
+                return;
+            }
+        }
+    }
     let f = Closure::once_into_js(tick);
-    set_timeout(f.unchecked_ref(), delay);
+    set_timeout(f.unchecked_ref(), delay.max(0.0));
 }
 
 fn thread_ready(t: &emu::thread::Thread, now: f64) -> bool {
@@ -350,8 +362,23 @@ pub fn rt_init(suspenders: JsValue, callbacks: JsValue) -> Result<(), JsValue> {
             slice_start: 0.0,
             callbacks: callbacks.unchecked_into(),
             finished: false,
+            wake_port: JsValue::UNDEFINED,
         })
     });
+    // the wake-up channel for schedule(0)
+    if let Ok(ctor) = Reflect::get(&js_sys::global(), &"MessageChannel".into()).and_then(|c| c.dyn_into::<Function>()) {
+        if let Ok(ch) = Reflect::construct(&ctor, &Array::new()) {
+            let (p1, p2) = (get(&ch, "port1"), get(&ch, "port2"));
+            let on: Closure<dyn FnMut(JsValue)> = Closure::new(|_| tick());
+            let _ = Reflect::set(&p1, &"onmessage".into(), on.as_ref());
+            on.forget();
+            // Node: a MessagePort keeps the process alive unless unref'd
+            if let Ok(unref) = Reflect::get(&p1, &"unref".into()).and_then(|u| u.dyn_into::<Function>()) {
+                let _ = unref.call0(&p1);
+            }
+            glue(|g| g.wake_port = p2);
+        }
+    }
     // the per-thread dispatcher
     let exports = WebHost.instantiate(&x86jit::wasm::emit_dispatcher_module()).map_err(|e| JsValue::from_str(&e))?;
     let run: Function = get(&exports, "run").dyn_into()?;
@@ -483,6 +510,22 @@ pub fn rt_frame() {
 }
 
 /// Guest memory view for the embedding (e.g. to copy frames).
+/// Enable tier 2: functions whose hot counter reaches "threshold" (entries +
+/// Audio: the output sample rate of the embedding's audio device (call before rt_start).
+#[wasm_bindgen]
+pub fn rt_audio_init(rate: u32) {
+    with(|e| e.ds.out_rate = rate);
+}
+
+/// Audio: mix the next "frames" stereo frames (interleaved f32, L R) from the
+/// game's DirectSound buffers; this also advances their play cursors.
+#[wasm_bindgen]
+pub fn rt_audio_render(frames: usize) -> Vec<f32> {
+    let mut out = Vec::new();
+    with(|e| emu::sound::render(e, frames, &mut out));
+    out
+}
+
 /// Enable tier 2: functions whose hot counter reaches "threshold" (entries +
 /// loop iterations) are handed to the "tier2" callback as LLVM IR.
 #[wasm_bindgen]

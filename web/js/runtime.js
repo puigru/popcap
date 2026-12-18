@@ -3,6 +3,7 @@
 // WebAssembly.promising calls and block through JSPI (WebAssembly.Suspending).
 import init, * as rt from '../pkg/popcap_web.js';
 import { getTier2, putTier2 } from './store.js';
+import { createAudio } from './audio.js';
 
 export function jspiSupported() {
   return typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function';
@@ -12,7 +13,7 @@ export function jspiSupported() {
 /// iterations) reaches this value are recompiled there in the background.
 export const TIER2_THRESHOLD = 5000;
 
-export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tier2 = true, onLog, onPresent, onPersist, onExit }) {
+export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tier2 = true, sound = true, onLog, onPresent, onPersist, onExit }) {
   const wasm = await init();
   const jobs = new Map();
   let worker = null;
@@ -61,6 +62,14 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
     },
   );
   rt.rt_new_process(gameDir);
+  // audio: the device rate must be known before the game creates sound buffers
+  let audio = null;
+  if (sound) try {
+    audio = await createAudio((frames) => rt.rt_audio_render(frames));
+    rt.rt_audio_init(audio.rate);
+  } catch (e) {
+    onLog?.('audio unavailable: ' + (e.message ?? e));
+  }
   if (tier2) rt.rt_enable_tier2(TIER2_THRESHOLD);
   for (const [path, data] of files) rt.rt_add_file(path, data);
   for (const [path, data] of saves) rt.rt_restore_file(path, data);
@@ -70,6 +79,7 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
     input: (kind, a, b, c) => rt.rt_input(kind, a, b, c),
     stats: () => rt.rt_stats(),
     tier2: counters,
+    audio,
   };
 }
 

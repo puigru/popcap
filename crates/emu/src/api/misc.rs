@@ -8,9 +8,16 @@ pub fn register(r: &mut Registry) {
     r.sync(ole, "CoInitializeEx", 2, |_, _| Ret::V(0));
     r.sync(ole, "CoUninitialize", 0, |_, _| Ret::V(0));
     r.sync(ole, "CoCreateInstance", 5, |e, a| {
+        let clsid = crate::gfx::guid_str(&crate::gfx::guid(e, a.get(0)));
+        if crate::sound::is_directsound_clsid(&clsid) && a.get(4) != 0 {
+            let obj = crate::sound::create_object(e);
+            e.g.w32(a.get(4), obj);
+            return Ret::V(0);
+        }
         if a.get(4) != 0 {
             e.g.w32(a.get(4), 0);
         }
+        e.log(&format!("CoCreateInstance({clsid}): class not registered"));
         Ret::V(0x8004_0154) // REGDB_E_CLASSNOTREG
     });
     let oa = "OLEAUT32.DLL";

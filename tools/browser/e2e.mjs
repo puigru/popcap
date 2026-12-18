@@ -17,6 +17,7 @@ const browser = await puppeteer.launch({
   userDataDir: profile,
   defaultViewport: { width: 1280, height: 900 },
   args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--enable-features=Vulkan', '--no-first-run', '--window-size=1280,1000'],
+  ignoreDefaultArgs: ['--mute-audio'],
 });
 const page = (await browser.pages())[0] ?? (await browser.newPage());
 const t0 = Date.now();
@@ -74,6 +75,8 @@ for (const step of (opt.steps ?? '').split(';').filter(Boolean)) {
   else if (cmd === 'shot') await canvasShot(String(n++).padStart(2, '0') + '-' + arg);
   else if (cmd === 'page') await shot(String(n++).padStart(2, '0') + '-' + arg);
   else if (cmd === 'status') console.log(stamp(), await page.evaluate(() => document.querySelector('#player-status')?.textContent));
+  else if (cmd === 'audio') console.log(stamp(), 'audio:', JSON.stringify(await page.evaluate(() => ({ state: window.popcap?.runtime?.audio?.state, tap: window.popcap?.runtime?.audio?.tap }))));
+  else if (cmd === 'eval') console.log(stamp(), 'eval:', await page.evaluate(arg));
 }
 await new Promise((r) => setTimeout(r, Number(opt.seconds ?? 0) * 1000));
 const status = await page.evaluate(() => document.querySelector('#player-status')?.textContent);

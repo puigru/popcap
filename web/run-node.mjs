@@ -74,6 +74,29 @@ rt.rt_init(suspenders, {
 });
 rt.rt_new_process(path.basename(dir));
 if (tier2 > 0) rt.rt_enable_tier2(tier2);
+// audio: pull 20 ms of mixed output every 20 ms (like the browser's audio
+// clock); --wav=FILE keeps it for inspection
+const AUDIO_RATE = 44100;
+rt.rt_audio_init(AUDIO_RATE);
+const audioChunks = [];
+let audioFrames = 0;
+setInterval(() => {
+  const pcm = rt.rt_audio_render(AUDIO_RATE / 50);
+  if (opt.wav) audioChunks.push(Buffer.from(Int16Array.from(pcm, (s) => Math.round(s * 32767)).buffer));
+  audioFrames += AUDIO_RATE / 50;
+}, 20).unref();
+function writeWav(file) {
+  const data = Buffer.concat(audioChunks);
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8); h.write('fmt ', 12);
+  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(2, 22); h.writeUInt32LE(AUDIO_RATE, 24);
+  h.writeUInt32LE(AUDIO_RATE * 4, 28); h.writeUInt16LE(4, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(data.length, 40);
+  fs.writeFileSync(file, Buffer.concat([h, data]));
+  let peak = 0, sum = 0;
+  const s16 = new Int16Array(data.buffer, data.byteOffset, data.length / 2);
+  for (const v of s16) { peak = Math.max(peak, Math.abs(v)); sum += v * v; }
+  console.log('audio:', (s16.length / 2 / AUDIO_RATE).toFixed(1), 's written to', file, 'peak', peak, 'rms', Math.sqrt(sum / Math.max(1, s16.length)).toFixed(0));
+}
 let count = 0;
 for (const f of walk(dir)) { rt.rt_add_file(path.relative(dir, f), fs.readFileSync(f)); count++; }
 console.log('added', count, 'files');
@@ -83,7 +106,7 @@ if (opt.unpaced) {
   const spin = () => { rt.rt_frame(); setImmediate(spin); };
   setImmediate(spin);
 } else {
-  setInterval(() => rt.rt_frame(), 16).unref();
+  setInterval(() => rt.rt_frame(), Number(opt.vsync ?? 16)).unref();
 }
 if (opt.fps) {
   let last = 0;
@@ -117,6 +140,7 @@ const timer = setTimeout(() => { console.log('time limit reached'); finish(); },
 function finish() {
   clearTimeout(timer);
   console.log('frames presented:', frames);
+  if (opt.wav) writeWav(opt.wav);
   if (tier2) console.log('tier 2 cache hits:', cacheHits);
   console.log(rt.rt_stats());
   if ((opt.trace ?? '').includes('blocks')) console.log(rt.rt_trace_dump(Number(opt.dump ?? 60)));

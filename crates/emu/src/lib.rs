@@ -10,6 +10,7 @@ pub mod host;
 pub mod mem;
 pub mod pe;
 pub mod process;
+pub mod sound;
 pub mod thread;
 pub mod vfs;
 

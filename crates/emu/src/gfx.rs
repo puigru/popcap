@@ -64,22 +64,27 @@ pub struct DirectDraw {
 
 // ------------------------------------------------------------------ COM ---
 
-type Method = (&'static str, u32, fn(&mut Emu, &Args) -> Ret);
+pub(crate) type Method = (&'static str, u32, fn(&mut Emu, &Args) -> Ret);
 
 fn vtable(e: &mut Emu, iface: &'static str, methods: &[Method]) -> u32 {
+    vtable_in(e, "DDRAW.DLL", iface, methods)
+}
+
+/// A COM vtable whose methods are runtime-implemented thunks (built once per interface).
+pub(crate) fn vtable_in(e: &mut Emu, dll: &'static str, iface: &'static str, methods: &[Method]) -> u32 {
     if let Some(&v) = e.dd.vtables.get(iface) {
         return v;
     }
     let v = e.alloc(4 * methods.len() as u32);
     for (i, (name, nargs, f)) in methods.iter().enumerate() {
-        let t = e.thunk_custom("DDRAW.DLL", &format!("{iface}::{name}"), ApiDef { nargs: *nargs, conv: Conv::Stdcall, func: ApiFn::Sync(*f) });
+        let t = e.thunk_custom(dll, &format!("{iface}::{name}"), ApiDef { nargs: *nargs, conv: Conv::Stdcall, func: ApiFn::Sync(*f) });
         e.g.w32(v + 4 * i as u32, t);
     }
     e.dd.vtables.insert(iface, v);
     v
 }
 
-fn new_object(e: &mut Emu, vt: u32, size: u32) -> u32 {
+pub(crate) fn new_object(e: &mut Emu, vt: u32, size: u32) -> u32 {
     let o = e.alloc(size.max(16));
     e.g.w32(o, vt);
     o
@@ -97,13 +102,13 @@ fn add_ref(_: &mut Emu, _: &Args) -> Ret {
     Ret::V(1)
 }
 
-fn guid(e: &Emu, p: u32) -> [u8; 16] {
+pub(crate) fn guid(e: &Emu, p: u32) -> [u8; 16] {
     let mut g = [0u8; 16];
     e.g.read(p, &mut g);
     g
 }
 
-fn guid_str(g: &[u8; 16]) -> String {
+pub(crate) fn guid_str(g: &[u8; 16]) -> String {
     format!(
         "{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{}",
         u32::from_le_bytes(g[0..4].try_into().unwrap()),
@@ -759,14 +764,7 @@ pub fn register(r: &mut Registry) {
     r.sync("DDRAW.DLL", "DirectDrawCreate", 3, direct_draw_create_ex);
     r.sync("DDRAW.DLL", "DirectDrawEnumerateA", 2, |_, _| Ret::V(DD_OK));
     r.sync("DDRAW.DLL", "DirectDrawEnumerateExA", 3, |_, _| Ret::V(DD_OK));
-    r.sync("DSOUND.DLL", "DirectSoundCreate", 3, |e, a| {
-        e.log("DirectSoundCreate: no audio device yet");
-        if a.get(1) != 0 {
-            e.g.w32(a.get(1), 0);
-        }
-        Ret::V(DSERR_NODRIVER)
-    });
-    r.sync("DSOUND.DLL", "DirectSoundEnumerateA", 2, |_, _| Ret::V(DD_OK));
+    crate::sound::register(r);
 }
 
 pub fn unused(_: &mut Emu) -> u32 {
