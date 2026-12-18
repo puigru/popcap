@@ -1,0 +1,472 @@
+//! wasm-bindgen embedding of the emulator for browsers and Node.
+//!
+//! Threads: every guest thread runs "dispatcher.run(cpu, eip)" through
+//! WebAssembly.promising, so it has its own suspendable stack (JSPI).  When an
+//! API blocks, generated code calls the imported "wait" (a WebAssembly.Suspending
+//! wrapper around rt_wait) which returns a promise; the scheduler below resolves
+//! it when the thread may continue.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use emu::host::Host;
+use emu::thread::Wait;
+use emu::{with, Emu};
+use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array, WebAssembly};
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console)]
+    fn log(s: &str);
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn perf_now() -> f64;
+    #[wasm_bindgen(js_namespace = Date, js_name = now)]
+    fn date_now() -> f64;
+    #[wasm_bindgen(js_name = setTimeout)]
+    fn set_timeout(f: &Function, ms: f64) -> JsValue;
+}
+
+struct Glue {
+    imports: Object,
+    table: WebAssembly::Table,
+    run: Function,
+    promising: Function,
+    resolvers: HashMap<u32, Function>,
+    running: Option<u32>,
+    tick_pending: bool,
+    slice_start: f64,
+    callbacks: Object,
+    finished: bool,
+}
+
+thread_local! {
+    static GLUE: RefCell<Option<Glue>> = const { RefCell::new(None) };
+}
+
+fn glue<R>(f: impl FnOnce(&mut Glue) -> R) -> R {
+    GLUE.with(|g| f(g.borrow_mut().as_mut().expect("glue not initialised")))
+}
+
+fn get(o: &JsValue, k: &str) -> JsValue {
+    Reflect::get(o, &JsValue::from_str(k)).unwrap_or(JsValue::UNDEFINED)
+}
+
+struct WebHost;
+
+impl WebHost {
+    fn instantiate(&self, wasm: &[u8]) -> Result<JsValue, String> {
+        let bytes = Uint8Array::from(wasm);
+        let module = WebAssembly::Module::new(&bytes).map_err(|e| format!("{e:?}"))?;
+        let imports = glue(|g| g.imports.clone());
+        let inst = WebAssembly::Instance::new(&module, &imports).map_err(|e| format!("{e:?}"))?;
+        Ok(inst.exports().into())
+    }
+    fn add_to_table(&self, f: &JsValue) -> Result<u32, String> {
+        glue(|g| {
+            let idx = g.table.grow(1).map_err(|e| format!("table.grow: {e:?}"))?;
+            g.table.set(idx, f.unchecked_ref()).map_err(|e| format!("table.set: {e:?}"))?;
+            Ok(idx)
+        })
+    }
+}
+
+impl Host for WebHost {
+    fn install_function(&mut self, wasm: &[u8]) -> Result<u32, String> {
+        let exports = self.instantiate(wasm)?;
+        self.add_to_table(&get(&exports, "f"))
+    }
+    fn install_thunks(&mut self, wasm: &[u8], ids: &[u32]) -> Result<Vec<u32>, String> {
+        let exports = self.instantiate(wasm)?;
+        ids.iter().map(|id| self.add_to_table(&get(&exports, &format!("t{id}")))).collect()
+    }
+    fn now_ms(&self) -> f64 {
+        perf_now()
+    }
+    fn unix_ms(&self) -> f64 {
+        date_now()
+    }
+    fn log(&self, msg: &str) {
+        let cb = glue(|g| get(&g.callbacks, "log"));
+        match cb.dyn_ref::<Function>() {
+            Some(f) => {
+                let _ = f.call1(&JsValue::NULL, &JsValue::from_str(msg));
+            }
+            None => log(msg),
+        }
+    }
+    fn present(&mut self, frame: &emu::gfx::Frame) {
+        let cb = glue(|g| get(&g.callbacks, "present"));
+        if let Some(f) = cb.dyn_ref::<Function>() {
+            let args = Array::of4(&frame.width.into(), &frame.height.into(), &frame.pixels.into(), &frame.pitch.into());
+            let _ = f.apply(&JsValue::NULL, &args);
+        }
+    }
+    fn persist(&mut self, path: &str, data: &[u8]) {
+        let cb = glue(|g| get(&g.callbacks, "persist"));
+        if let Some(f) = cb.dyn_ref::<Function>() {
+            let _ = f.call2(&JsValue::NULL, &JsValue::from_str(path), &Uint8Array::from(data));
+        }
+    }
+}
+
+// --------------------------------------------------------------- exports ---
+
+/// Imported by generated code: guest address -> function table index.
+#[wasm_bindgen]
+pub fn rt_lookup(addr: u32) -> u32 {
+    emu::process::rt_lookup(addr)
+}
+
+/// Imported by API thunks.
+#[wasm_bindgen]
+pub fn rt_host(cpu: u32, id: u32) -> u32 {
+    emu::process::rt_host(cpu, id)
+}
+
+#[wasm_bindgen]
+pub fn rt_helper(cpu: u32, id: i32, a: u32, b: u32) -> u32 {
+    emu::process::rt_helper(cpu, id, a, b)
+}
+
+/// Wrapped in WebAssembly.Suspending by the bootstrap: block the calling thread.
+#[wasm_bindgen]
+pub fn rt_wait(cpu: u32) -> Promise {
+    let tid = with(|e| *e.cpu_to_tid.get(&cpu).unwrap_or(&0));
+    let p = Promise::new(&mut |resolve, _| {
+        glue(|g| {
+            g.resolvers.insert(tid, resolve);
+        });
+    });
+    glue(|g| g.running = None);
+    schedule(0.0);
+    p
+}
+
+/// Wrapped in WebAssembly.Suspending: the instruction budget ran out.
+#[wasm_bindgen]
+pub fn rt_yield(cpu: u32) -> JsValue {
+    unsafe { *((cpu + x86jit::abi::CPU_BUDGET) as usize as *mut i32) = 200_000 };
+    let now = perf_now();
+    let start = glue(|g| g.slice_start);
+    if now - start < 12.0 {
+        return JsValue::UNDEFINED; // keep running without suspending
+    }
+    with(|e| {
+        if let Some(t) = e.threads.get_mut(e.cpu_to_tid.get(&cpu).unwrap_or(&0)) {
+            t.wait = Wait::None;
+        }
+    });
+    rt_wait(cpu).into()
+}
+
+fn schedule(delay: f64) {
+    let pending = glue(|g| std::mem::replace(&mut g.tick_pending, true));
+    if pending {
+        return;
+    }
+    let f = Closure::once_into_js(tick);
+    set_timeout(f.unchecked_ref(), delay);
+}
+
+fn thread_ready(t: &emu::thread::Thread, now: f64) -> bool {
+    if t.exited.is_some() || t.suspend_count > 0 {
+        return false;
+    }
+    match t.wait {
+        Wait::None | Wait::Frame => true,
+        Wait::Until(d) => now >= d,
+        Wait::Message(d) => !t.messages.is_empty() || d.is_some_and(|d| now >= d),
+        Wait::Objects(_) => true, // re-check by retrying the wait
+    }
+}
+
+/// Resume one runnable thread (round robin), start new threads, or sleep.
+fn tick() {
+    glue(|g| g.tick_pending = false);
+    if glue(|g| g.running.is_some() || g.finished) {
+        return;
+    }
+    // start threads created since the last tick
+    let new: Vec<(u32, u32, u32)> = with(|e| {
+        let ids = std::mem::take(&mut e.new_threads);
+        ids.iter().map(|t| (*t, e.threads[t].cpu, e.threads[t].start)).collect()
+    });
+    for (tid, cpu, start) in new {
+        start_thread(tid, cpu, start);
+        if glue(|g| g.running.is_some()) {
+            return;
+        }
+    }
+    let now = perf_now();
+    let (pick, earliest) = with(|e| {
+        let mut earliest = f64::INFINITY;
+        let mut pick = None;
+        // round robin starting after the last thread that ran
+        let last = e.current;
+        let order: Vec<u32> = e.threads.keys().copied().filter(|t| *t > last).chain(e.threads.keys().copied().filter(|t| *t <= last)).collect();
+        for tid in order {
+            let t = &e.threads[&tid];
+            if t.exited.is_some() {
+                continue;
+            }
+            if thread_ready(t, now) && pick.is_none() {
+                pick = Some(tid);
+            }
+            match t.wait {
+                Wait::Until(d) | Wait::Message(Some(d)) => earliest = earliest.min(d),
+                Wait::Objects(_) => earliest = earliest.min(now + 1.0),
+                _ => {}
+            }
+        }
+        (pick, earliest)
+    });
+    match pick {
+        Some(tid) => {
+            let resolve = glue(|g| g.resolvers.remove(&tid));
+            if let Some(r) = resolve {
+                glue(|g| {
+                    g.running = Some(tid);
+                    g.slice_start = perf_now();
+                });
+                with(|e| e.current = tid);
+                let _ = r.call0(&JsValue::NULL);
+            } else {
+                schedule(1.0);
+            }
+        }
+        None if earliest.is_finite() => schedule((earliest - now).max(0.0)),
+        None => {} // everything waits for messages: input wakes us up
+    }
+}
+
+fn start_thread(tid: u32, cpu: u32, eip: u32) {
+    let (run, promising) = glue(|g| (g.run.clone(), g.promising.clone()));
+    let runner: Function = promising.call1(&JsValue::NULL, &run).expect("WebAssembly.promising").unchecked_into();
+    glue(|g| {
+        g.running = Some(tid);
+        g.slice_start = perf_now();
+    });
+    with(|e| e.current = tid);
+    let p: Promise = runner.call2(&JsValue::NULL, &cpu.into(), &eip.into()).expect("run").unchecked_into();
+    let done: Closure<dyn FnMut(JsValue)> = Closure::once(move |code: JsValue| {
+        let code = code.as_f64().unwrap_or(0.0) as u32;
+        thread_finished(tid, code);
+    });
+    let fail: Closure<dyn FnMut(JsValue)> = Closure::once(move |err: JsValue| {
+        with(|e| e.stop(format!("thread {tid:#x} trapped: {err:?}")));
+        thread_finished(tid, x86jit::abi::PROCESS_EXIT);
+    });
+    let _ = p.then2(&done, &fail);
+    done.forget();
+    fail.forget();
+}
+
+fn thread_finished(tid: u32, code: u32) {
+    let process_exit = with(|e| {
+        if let Some(t) = e.threads.get_mut(&tid) {
+            if t.exited.is_none() {
+                t.exited = Some(0);
+            }
+        }
+        if code != x86jit::abi::THREAD_EXIT && e.stopped.is_none() {
+            e.stop(format!("thread {tid:#x} ended with {code:#x}"));
+        }
+        e.log(&format!("thread {tid:#x} finished ({code:#x})"));
+        e.stopped.is_some() || tid == e.threads.keys().next().copied().unwrap_or(0)
+    });
+    glue(|g| {
+        if g.running == Some(tid) {
+            g.running = None;
+        }
+    });
+    if process_exit {
+        glue(|g| g.finished = true);
+        let cb = glue(|g| get(&g.callbacks, "exit"));
+        if let Some(f) = cb.dyn_ref::<Function>() {
+            let why = with(|e| e.stopped.clone().unwrap_or_default());
+            let _ = f.call1(&JsValue::NULL, &JsValue::from_str(&why));
+        }
+    } else {
+        schedule(0.0);
+    }
+}
+
+// ------------------------------------------------------------ public API ---
+
+/// Set up the runtime.  "suspenders" = { yield_, wait } (WebAssembly.Suspending
+/// wrappers of rt_yield / rt_wait); "callbacks" = { log, present, persist, exit }.
+#[wasm_bindgen]
+pub fn rt_init(suspenders: JsValue, callbacks: JsValue) -> Result<(), JsValue> {
+    let exports = wasm_bindgen::exports();
+    let rt = Object::new();
+    Reflect::set(&rt, &"lookup".into(), &get(&exports, "rt_lookup"))?;
+    Reflect::set(&rt, &"helper".into(), &get(&exports, "rt_helper"))?;
+    Reflect::set(&rt, &"host".into(), &get(&exports, "rt_host"))?;
+    Reflect::set(&rt, &"yield_".into(), &get(&suspenders, "yield_"))?;
+    Reflect::set(&rt, &"wait".into(), &get(&suspenders, "wait"))?;
+    Reflect::set(&rt, &"memory".into(), &wasm_bindgen::memory())?;
+    Reflect::set(&rt, &"table".into(), &wasm_bindgen::function_table())?;
+    let imports = Object::new();
+    Reflect::set(&imports, &"rt".into(), &rt)?;
+    let wasm_ns = get(&js_sys::global(), "WebAssembly");
+    let promising: Function = get(&wasm_ns, "promising").dyn_into()?;
+    let table: WebAssembly::Table = wasm_bindgen::function_table().dyn_into()?;
+    GLUE.with(|g| {
+        *g.borrow_mut() = Some(Glue {
+            imports: imports.clone(),
+            table,
+            run: Function::new_no_args(""),
+            promising,
+            resolvers: HashMap::new(),
+            running: None,
+            tick_pending: false,
+            slice_start: 0.0,
+            callbacks: callbacks.unchecked_into(),
+            finished: false,
+        })
+    });
+    // the per-thread dispatcher
+    let exports = WebHost.instantiate(&x86jit::wasm::emit_dispatcher_module()).map_err(|e| JsValue::from_str(&e))?;
+    let run: Function = get(&exports, "run").dyn_into()?;
+    glue(|g| g.run = run);
+    Ok(())
+}
+
+/// Create the emulated process for a game folder (files are added with rt_add_file).
+#[wasm_bindgen]
+pub fn rt_new_process(game_dir: &str) {
+    emu::process::install(Emu::new(Box::new(WebHost), emu::vfs::Vfs::new(game_dir)));
+}
+
+#[wasm_bindgen]
+pub fn rt_add_file(rel_path: &str, data: &[u8]) {
+    with(|e| {
+        let p = format!("{}\\{}", e.vfs.game_dir, rel_path.replace('/', "\\"));
+        e.vfs.add_file(&p, data.to_vec());
+    });
+}
+
+/// Restore a file the game saved earlier (absolute Windows path).
+#[wasm_bindgen]
+pub fn rt_restore_file(path: &str, data: &[u8]) {
+    with(|e| {
+        if path == "registry.tsv" {
+            emu::api::advapi32::load(e, &String::from_utf8_lossy(data));
+        } else {
+            e.vfs.add_file(path, data.to_vec());
+        }
+    });
+}
+
+/// Load the executable and start the main thread.
+#[wasm_bindgen]
+pub fn rt_start(exe: &str, trace: &str) -> Result<(), JsValue> {
+    let res = with(|e| -> Result<(), String> {
+        e.trace_api = trace.split(',').filter(|s| !s.is_empty()).map(String::from).collect();
+        e.trace_blocks = e.trace_api.contains("blocks");
+        let path = format!("{}\\{}", e.vfs.game_dir, exe);
+        let key = e.vfs.file_key(&path);
+        let data = e.vfs.data(&key).ok_or(format!("{path} not found"))?.clone();
+        let loaded = emu::pe::load(e, &data, exe, &path)?;
+        if !loaded.new_dlls.is_empty() {
+            e.log(&format!("note: {} DLL(s) loaded at startup without DllMain", loaded.new_dlls.len()));
+        }
+        e.log(&format!("loaded {exe} at {:#x}, {} API thunks", loaded.base, e.thunks.len()));
+        emu::api::kernel32::setup_process(e, loaded.base, &path);
+        Ok(())
+    });
+    res.map_err(|e| JsValue::from_str(&e))?;
+    schedule(0.0);
+    Ok(())
+}
+
+#[wasm_bindgen]
+pub fn rt_stats() -> String {
+    with(|e| {
+        let s = &e.stats;
+        let mut top: Vec<(&String, &u64)> = s.api_counts.iter().collect();
+        top.sort_by(|a, b| b.1.cmp(a.1));
+        let top: Vec<String> = top.iter().take(12).map(|(k, v)| format!("{k}={v}")).collect();
+        format!(
+            "functions compiled: {}, guest instructions: {}, wasm: {} KiB, compile time: {:.0} ms, API calls: {}, heap: {} KiB\ntop APIs: {}",
+            s.functions,
+            s.guest_insns,
+            s.wasm_bytes / 1024,
+            s.compile_ms,
+            s.api_calls,
+            e.heap.bytes_in_use / 1024,
+            top.join(", ")
+        )
+    })
+}
+
+/// Debug: the last traced blocks (with "blocks" in the trace list).
+#[wasm_bindgen]
+pub fn rt_trace_dump(n: usize) -> String {
+    with(|e| {
+        let start = e.trace_ring.len().saturating_sub(n);
+        e.trace_ring[start..]
+            .iter()
+            .map(|(a, r)| format!("{a:08x}  eax={:08x} ecx={:08x} edx={:08x} ebx={:08x} esp={:08x} ebp={:08x} esi={:08x} edi={:08x}", r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]))
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+/// Input events: kind 0 move, 1 button down, 2 button up, 3 wheel, 4 key down, 5 key up, 6 char.
+#[wasm_bindgen]
+pub fn rt_input(kind: u32, a: i32, b: i32, c: i32) {
+    use emu::api::user32::{input, Input};
+    with(|e| {
+        let ev = match kind {
+            0 => Input::MouseMove(a, b),
+            1 | 2 => Input::Button { right: c != 0, down: kind == 1, x: a, y: b },
+            3 => Input::Wheel(c, a, b),
+            4 | 5 => Input::Key { vk: a as u32, down: kind == 4 },
+            _ => Input::Char(a as u32),
+        };
+        input(e, ev);
+    });
+    schedule(0.0);
+}
+
+/// Called by the embedding at each display frame (vsync).
+#[wasm_bindgen]
+pub fn rt_frame() {
+    with(|e| {
+        for t in e.threads.values_mut() {
+            if t.wait == Wait::Frame {
+                t.wait = Wait::None;
+            }
+        }
+    });
+    schedule(0.0);
+}
+
+/// Guest memory view for the embedding (e.g. to copy frames).
+#[wasm_bindgen]
+pub fn rt_guest_base() -> u32 {
+    with(|e| e.g.host_offset())
+}
+
+// ----------------------------------------------------------- installers ---
+
+/// Extract a two-stage installer; returns { gameDir, gameExe, sha256, files: [[path, Uint8Array]...] }.
+#[wasm_bindgen]
+pub fn extract_installer(bytes: &[u8]) -> Result<JsValue, JsValue> {
+    let inst = popcap_installer::Installer::parse(bytes).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let game = inst.extract(false).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let out = Object::new();
+    Reflect::set(&out, &"gameDir".into(), &game.layout.game_dir.clone().into())?;
+    Reflect::set(&out, &"gameExe".into(), &game.layout.game_exe.clone().into())?;
+    let sha: String = game.exe_sha256.iter().map(|b| format!("{b:02x}")).collect();
+    Reflect::set(&out, &"sha256".into(), &sha.into())?;
+    let files = Array::new();
+    for f in game.files {
+        files.push(&Array::of2(&f.path.into(), &Uint8Array::from(f.data.as_slice())));
+    }
+    Reflect::set(&out, &"files".into(), &files)?;
+    Ok(out.into())
+}

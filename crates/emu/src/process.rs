@@ -1,0 +1,348 @@
+//! The emulated process: memory, modules, threads, handles and API dispatch.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use x86jit::abi;
+
+use crate::api::{self, ApiDef, ApiFn, Ret};
+use crate::host::Host;
+use crate::mem::{Guest, Heap, Vm, GUEST_SIZE, THUNK_BASE};
+use crate::pe::Module;
+use crate::thread::Thread;
+use crate::vfs::Vfs;
+
+thread_local! {
+    static EMU: RefCell<Option<Emu>> = const { RefCell::new(None) };
+}
+
+/// Run "f" with the emulator.  Borrows are short: never hold one across guest execution.
+pub fn with<R>(f: impl FnOnce(&mut Emu) -> R) -> R {
+    EMU.with(|e| f(e.borrow_mut().as_mut().expect("emulator not initialised")))
+}
+
+pub fn install(emu: Emu) {
+    EMU.with(|e| *e.borrow_mut() = Some(emu));
+}
+
+pub fn is_installed() -> bool {
+    EMU.with(|e| e.borrow().is_some())
+}
+
+pub struct Thunk {
+    pub dll: String,
+    pub name: String,
+    pub def: Option<ApiDef>,
+}
+
+pub struct Emu {
+    pub g: Guest,
+    pub vm: Vm,
+    pub heap: Heap,
+    pub host: Box<dyn Host>,
+    pub vfs: Vfs,
+    /// guest code address -> function table index
+    pub code: HashMap<u32, u32>,
+    pub thunks: Vec<Thunk>,
+    pub thunk_by_name: HashMap<(String, String), u32>,
+    pending_thunks: Vec<u32>,
+    pub modules: Vec<Module>,
+    pub threads: BTreeMap<u32, Thread>,
+    pub cpu_to_tid: HashMap<u32, u32>,
+    pub new_threads: Vec<u32>,
+    pub next_tid: u32,
+    pub current: u32,
+    pub peb: u32,
+    pub image_base: u32,
+    pub cmdline: String,
+    pub objects: api::Objects,
+    pub user: api::user32::User,
+    pub gdi: api::gdi32::Gdi,
+    pub dd: crate::gfx::DirectDraw,
+    pub registry: BTreeMap<String, BTreeMap<String, (u32, Vec<u8>)>>,
+    pub tls_used: Vec<bool>,
+    pub stats: Stats,
+    pub stopped: Option<String>,
+    pub trace_api: HashSet<String>,
+    pub fatal_unimplemented: bool,
+    pub exception_filter: u32,
+    pub exit_code: Option<u32>,
+    pub heaps_created: u32,
+    pub named: HashMap<String, u32>,
+    pub string_cache: HashMap<String, u32>,
+    pub trace_files: bool,
+    pub rand_state: u32,
+    pub trace_ring: Vec<(u32, Vec<u32>)>,
+    pub trace_blocks: bool,
+    misc_cursor: u32,
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct Stats {
+    pub functions: u64,
+    pub guest_insns: u64,
+    pub wasm_bytes: u64,
+    pub compile_ms: f64,
+    pub api_calls: u64,
+    pub api_counts: HashMap<String, u64>,
+}
+
+/// Small fixed allocations (PEB, process parameters, strings) live here.
+pub const MISC_BASE: u32 = 0x0001_0000;
+pub const MISC_END: u32 = 0x0010_0000;
+
+impl Emu {
+    pub fn new(host: Box<dyn Host>, vfs: Vfs) -> Emu {
+        let g = Guest::allocate(GUEST_SIZE);
+        let mut vm = Vm::default();
+        vm.reserve(0, 0, 0);
+        vm.reserve(MISC_BASE, MISC_END - MISC_BASE, 4).unwrap();
+        vm.reserve(THUNK_BASE, GUEST_SIZE - THUNK_BASE, 0x20).unwrap();
+        let mut e = Emu {
+            g,
+            vm,
+            heap: Heap::default(),
+            host,
+            vfs,
+            code: HashMap::new(),
+            thunks: Vec::new(),
+            thunk_by_name: HashMap::new(),
+            pending_thunks: Vec::new(),
+            modules: Vec::new(),
+            threads: BTreeMap::new(),
+            cpu_to_tid: HashMap::new(),
+            new_threads: Vec::new(),
+            next_tid: 0x100,
+            current: 0,
+            peb: 0,
+            image_base: 0,
+            cmdline: String::new(),
+            objects: api::Objects::default(),
+            user: api::user32::User::new(),
+            gdi: Default::default(),
+            dd: Default::default(),
+            registry: BTreeMap::new(),
+            tls_used: vec![false; 64],
+            stats: Stats::default(),
+            stopped: None,
+            trace_api: HashSet::new(),
+            fatal_unimplemented: true,
+            exception_filter: 0,
+            exit_code: None,
+            heaps_created: 0,
+            named: HashMap::new(),
+            string_cache: HashMap::new(),
+            trace_files: false,
+            rand_state: 1,
+            trace_ring: Vec::new(),
+            trace_blocks: false,
+            misc_cursor: MISC_BASE,
+        };
+        // int3 everywhere in the thunk area so stray execution is visible
+        e.g.fill(THUNK_BASE, 0x10_0000, 0xCC);
+        e
+    }
+
+    pub fn log(&self, msg: &str) {
+        self.host.log(msg);
+    }
+
+    pub fn misc_alloc(&mut self, size: u32) -> u32 {
+        let a = self.misc_cursor.div_ceil(16) * 16;
+        self.misc_cursor = a + size;
+        assert!(self.misc_cursor < MISC_END, "misc area exhausted");
+        a
+    }
+
+    pub fn alloc(&mut self, size: u32) -> u32 {
+        self.heap.alloc(&self.g, &mut self.vm, size, true).expect("guest heap exhausted")
+    }
+
+    pub fn alloc_cstr(&mut self, s: &str) -> u32 {
+        let a = self.alloc(s.len() as u32 + 1);
+        self.g.put_cstr(a, s, s.len() as u32 + 1);
+        a
+    }
+
+    // -- thunks ---------------------------------------------------------------
+    pub fn thunk_addr(id: u32) -> u32 {
+        THUNK_BASE + 0x100 + id * 8
+    }
+
+    /// Address of the thunk for dll!name (created on first use).
+    pub fn thunk_for(&mut self, dll: &str, name: &str) -> u32 {
+        let key = (api::normalise_dll(dll), name.to_string());
+        if let Some(&id) = self.thunk_by_name.get(&key) {
+            return Self::thunk_addr(id);
+        }
+        let def = api::lookup_api(&key.0, name);
+        let id = self.thunks.len() as u32;
+        self.thunks.push(Thunk { dll: key.0.clone(), name: name.to_string(), def });
+        self.thunk_by_name.insert(key, id);
+        self.pending_thunks.push(id);
+        Self::thunk_addr(id)
+    }
+
+    /// A thunk for a runtime-provided function (COM methods, callbacks).
+    pub fn thunk_custom(&mut self, dll: &str, name: &str, def: ApiDef) -> u32 {
+        let key = (dll.to_string(), name.to_string());
+        if let Some(&id) = self.thunk_by_name.get(&key) {
+            return Self::thunk_addr(id);
+        }
+        let id = self.thunks.len() as u32;
+        self.thunks.push(Thunk { dll: dll.into(), name: name.into(), def: Some(def) });
+        self.thunk_by_name.insert(key, id);
+        self.pending_thunks.push(id);
+        Self::thunk_addr(id)
+    }
+
+    pub fn thunk_id(addr: u32) -> Option<u32> {
+        (addr >= THUNK_BASE + 0x100 && addr < THUNK_BASE + 0x100 + 8 * 0x10000 && addr % 8 == 0)
+            .then(|| (addr - THUNK_BASE - 0x100) / 8)
+    }
+
+    fn install_pending_thunks(&mut self) -> Result<(), String> {
+        if self.pending_thunks.is_empty() {
+            return Ok(());
+        }
+        let ids = std::mem::take(&mut self.pending_thunks);
+        let wasm = x86jit::wasm::emit_thunk_module(&ids);
+        let idx = self.host.install_thunks(&wasm, &ids)?;
+        for (id, ix) in ids.iter().zip(idx) {
+            self.code.insert(Self::thunk_addr(*id), ix);
+        }
+        Ok(())
+    }
+
+    // -- code -----------------------------------------------------------------
+    /// Table index of the compiled function for "addr", compiling it on a miss.
+    pub fn lookup(&mut self, addr: u32) -> u32 {
+        if let Some(&i) = self.code.get(&addr) {
+            return i;
+        }
+        if Self::thunk_id(addr).is_some() {
+            if let Err(e) = self.install_pending_thunks() {
+                self.stop(format!("installing thunks: {e}"));
+            }
+            if let Some(&i) = self.code.get(&addr) {
+                return i;
+            }
+        }
+        match self.compile(addr) {
+            Ok(i) => i,
+            Err(e) => {
+                self.stop(format!("cannot compile code at {addr:#010x}: {e}"));
+                self.stop_function()
+            }
+        }
+    }
+
+    fn stop_function(&mut self) -> u32 {
+        // a tiny function returning PROCESS_EXIT
+        if let Some(&i) = self.code.get(&abi::PROCESS_EXIT) {
+            return i;
+        }
+        let i = self.compile_stub(abi::PROCESS_EXIT).expect("stub");
+        self.code.insert(abi::PROCESS_EXIT, i);
+        i
+    }
+
+    fn compile_stub(&mut self, ret: u32) -> Result<u32, String> {
+        // mov eax, ret ; ret -- expressed as a function returning a constant
+        struct Ret1(u32);
+        impl x86jit::CodeSource for Ret1 {
+            fn read(&self, addr: u32, buf: &mut [u8]) -> usize {
+                // push imm32 ; ret  => returns imm32
+                let code = [0x68, self.0 as u8, (self.0 >> 8) as u8, (self.0 >> 16) as u8, (self.0 >> 24) as u8, 0xC3];
+                let off = (addr - 0x1000) as usize;
+                if off >= code.len() {
+                    return 0;
+                }
+                let n = buf.len().min(code.len() - off);
+                buf[..n].copy_from_slice(&code[off..off + n]);
+                n
+            }
+            fn is_code(&self, addr: u32) -> bool {
+                (0x1000..0x1006).contains(&addr)
+            }
+        }
+        let opts = x86jit::Options { guest_base: 0, ..Default::default() };
+        let (wasm, _) = x86jit::compile_wasm(&Ret1(ret), 0x1000, &opts)?;
+        self.host.install_function(&wasm)
+    }
+
+    fn compile(&mut self, addr: u32) -> Result<u32, String> {
+        let t0 = self.host.now_ms();
+        let src = GuestCode { emu: self };
+        let opts = x86jit::Options { guest_base: self.g.host_offset(), max_blocks: 4096, trace_blocks: self.trace_blocks };
+        let (wasm, f) = x86jit::compile_wasm(&src, addr, &opts)?;
+        let idx = self.host.install_function(&wasm)?;
+        self.code.insert(addr, idx);
+        self.stats.functions += 1;
+        self.stats.guest_insns += f.guest_insns() as u64;
+        self.stats.wasm_bytes += wasm.len() as u64;
+        self.stats.compile_ms += self.host.now_ms() - t0;
+        Ok(idx)
+    }
+
+    pub fn is_executable(&self, addr: u32) -> bool {
+        self.modules.iter().any(|m| addr >= m.base && addr < m.base + m.size && m.is_code(addr))
+            || self.vm.region_of(addr).is_some_and(|(_, _, p)| p & 0xF0 != 0)
+    }
+
+    /// Record a fatal condition; every thread stops at its next host call.
+    pub fn stop(&mut self, why: String) {
+        if self.stopped.is_none() {
+            self.host.log(&format!("STOP: {why}"));
+            self.stopped = Some(why);
+        }
+    }
+
+    pub fn thread(&mut self) -> &mut Thread {
+        let t = self.current;
+        self.threads.get_mut(&t).expect("current thread")
+    }
+
+    pub fn cpu_reg(&self, cpu: u32, r: u8) -> u32 {
+        unsafe { *((cpu + abi::reg_offset(r)) as usize as *const u32) }
+    }
+    pub fn set_cpu_reg(&self, cpu: u32, r: u8, v: u32) {
+        unsafe { *((cpu + abi::reg_offset(r)) as usize as *mut u32) = v }
+    }
+}
+
+/// Lets x86jit read guest code.
+struct GuestCode<'a> {
+    emu: &'a Emu,
+}
+
+impl x86jit::CodeSource for GuestCode<'_> {
+    fn read(&self, addr: u32, buf: &mut [u8]) -> usize {
+        if addr >= THUNK_BASE || addr as u64 + 1 > GUEST_SIZE as u64 {
+            return 0;
+        }
+        let n = buf.len().min((THUNK_BASE - addr) as usize);
+        self.emu.g.read(addr, &mut buf[..n]);
+        n
+    }
+    fn is_code(&self, addr: u32) -> bool {
+        addr < THUNK_BASE && self.emu.is_executable(addr)
+    }
+}
+
+pub use api::Objects;
+
+/// Entry points called by generated code (via the embedding).
+pub fn rt_lookup(addr: u32) -> u32 {
+    with(|e| e.lookup(addr))
+}
+
+pub fn rt_host(cpu: u32, id: u32) -> u32 {
+    api::dispatch(cpu, id)
+}
+
+pub fn rt_helper(cpu: u32, id: i32, a: u32, b: u32) -> u32 {
+    api::helper::helper(cpu, id, a, b)
+}
+
+pub fn unused(_: ApiFn, _: Ret) {}

@@ -1,0 +1,916 @@
+//! USER32.dll: windows, messages, timers, input.
+
+use std::collections::{BTreeMap, HashMap};
+
+use super::{boxed, call_guest, set_last_error, Args, Registry, Ret};
+use crate::process::{with, Emu};
+use crate::thread::Wait;
+
+const U: &str = "USER32.DLL";
+pub const SCREEN_W: u32 = 1024;
+pub const SCREEN_H: u32 = 768;
+pub const DESKTOP: u32 = 0x0001_0010;
+
+pub const WM_CREATE: u32 = 0x01;
+pub const WM_DESTROY: u32 = 0x02;
+pub const WM_MOVE: u32 = 0x03;
+pub const WM_SIZE: u32 = 0x05;
+pub const WM_ACTIVATE: u32 = 0x06;
+pub const WM_SETFOCUS: u32 = 0x07;
+pub const WM_KILLFOCUS: u32 = 0x08;
+pub const WM_PAINT: u32 = 0x0F;
+pub const WM_CLOSE: u32 = 0x10;
+pub const WM_QUIT: u32 = 0x12;
+pub const WM_ERASEBKGND: u32 = 0x14;
+pub const WM_SHOWWINDOW: u32 = 0x18;
+pub const WM_ACTIVATEAPP: u32 = 0x1C;
+pub const WM_SETCURSOR: u32 = 0x20;
+pub const WM_NCCREATE: u32 = 0x81;
+pub const WM_NCDESTROY: u32 = 0x82;
+pub const WM_KEYDOWN: u32 = 0x100;
+pub const WM_KEYUP: u32 = 0x101;
+pub const WM_CHAR: u32 = 0x102;
+pub const WM_SYSKEYDOWN: u32 = 0x104;
+pub const WM_TIMER: u32 = 0x113;
+pub const WM_MOUSEMOVE: u32 = 0x200;
+pub const WM_LBUTTONDOWN: u32 = 0x201;
+pub const WM_LBUTTONUP: u32 = 0x202;
+pub const WM_RBUTTONDOWN: u32 = 0x204;
+pub const WM_RBUTTONUP: u32 = 0x205;
+pub const WM_MOUSEWHEEL: u32 = 0x20A;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Msg {
+    pub hwnd: u32,
+    pub message: u32,
+    pub wparam: u32,
+    pub lparam: u32,
+    pub time: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct WndClass {
+    pub name: String,
+    pub wndproc: u32,
+    pub style: u32,
+    pub cls_extra: u32,
+    pub wnd_extra: u32,
+    pub hinstance: u32,
+    pub cursor: u32,
+    pub brush: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Window {
+    pub hwnd: u32,
+    pub class: String,
+    pub wndproc: u32,
+    pub style: u32,
+    pub exstyle: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub parent: u32,
+    pub visible: bool,
+    pub title: String,
+    pub longs: HashMap<i32, u32>,
+    pub tid: u32,
+    pub invalid: bool,
+    pub hinstance: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Timer {
+    pub hwnd: u32,
+    pub id: u32,
+    pub interval: f64,
+    pub next: f64,
+    pub proc_: u32,
+    pub tid: u32,
+}
+
+#[derive(Default)]
+pub struct User {
+    pub classes: HashMap<String, WndClass>,
+    pub windows: BTreeMap<u32, Window>,
+    next_hwnd: u32,
+    pub timers: Vec<Timer>,
+    pub focus: u32,
+    pub active: u32,
+    pub capture: u32,
+    pub cursor: (i32, i32),
+    pub cursor_handle: u32,
+    pub keys: Vec<bool>,
+    pub reg_messages: HashMap<String, u32>,
+    pub quit: Option<u32>,
+    pub peek_count: u32,
+}
+
+impl User {
+    pub fn new() -> User {
+        User { keys: vec![false; 256], ..Default::default() }
+    }
+    pub fn main_window(&self) -> Option<&Window> {
+        self.windows.values().find(|w| w.parent == 0 && w.visible).or_else(|| self.windows.values().find(|w| w.parent == 0))
+    }
+}
+
+fn lparam_xy(x: i32, y: i32) -> u32 {
+    ((y as u32 & 0xFFFF) << 16) | (x as u32 & 0xFFFF)
+}
+
+/// Queue a message for the thread owning the window.
+pub fn post(e: &mut Emu, hwnd: u32, message: u32, wparam: u32, lparam: u32) -> bool {
+    let tid = e.user.windows.get(&hwnd).map(|w| w.tid).unwrap_or(e.current);
+    let time = e.host.now_ms() as u32;
+    match e.threads.get_mut(&tid) {
+        Some(t) => {
+            t.messages.push_back(Msg { hwnd, message, wparam, lparam, time });
+            true
+        }
+        None => false,
+    }
+}
+
+/// Input from the embedding, in client coordinates of the main window.
+pub enum Input {
+    MouseMove(i32, i32),
+    Button { right: bool, down: bool, x: i32, y: i32 },
+    Wheel(i32, i32, i32),
+    Key { vk: u32, down: bool },
+    Char(u32),
+}
+
+pub fn input(e: &mut Emu, ev: Input) {
+    let Some(hwnd) = e.user.main_window().map(|w| w.hwnd) else { return };
+    let mk = |u: &User| -> u32 { (u.keys[1] as u32) | ((u.keys[2] as u32) << 1) | ((u.keys[0x10] as u32) << 2) | ((u.keys[0x11] as u32) << 3) };
+    match ev {
+        Input::MouseMove(x, y) => {
+            e.user.cursor = (x, y);
+            // coalesce consecutive moves
+            let tid = e.user.windows[&hwnd].tid;
+            if let Some(t) = e.threads.get_mut(&tid) {
+                if let Some(last) = t.messages.back_mut() {
+                    if last.message == WM_MOUSEMOVE {
+                        last.lparam = lparam_xy(x, y);
+                        return;
+                    }
+                }
+            }
+            let w = mk(&e.user);
+            post(e, hwnd, WM_MOUSEMOVE, w, lparam_xy(x, y));
+        }
+        Input::Button { right, down, x, y } => {
+            e.user.cursor = (x, y);
+            e.user.keys[if right { 2 } else { 1 }] = down;
+            let msg = match (right, down) {
+                (false, true) => WM_LBUTTONDOWN,
+                (false, false) => WM_LBUTTONUP,
+                (true, true) => WM_RBUTTONDOWN,
+                (true, false) => WM_RBUTTONUP,
+            };
+            let w = mk(&e.user);
+            post(e, hwnd, msg, w, lparam_xy(x, y));
+        }
+        Input::Wheel(delta, x, y) => {
+            let w = mk(&e.user) | ((delta as u32 & 0xFFFF) << 16);
+            post(e, hwnd, WM_MOUSEWHEEL, w, lparam_xy(x, y));
+        }
+        Input::Key { vk, down } => {
+            e.user.keys[(vk & 0xFF) as usize] = down;
+            post(e, hwnd, if down { WM_KEYDOWN } else { WM_KEYUP }, vk, if down { 1 } else { 0xC000_0001 });
+        }
+        Input::Char(c) => {
+            post(e, hwnd, WM_CHAR, c, 1);
+        }
+    }
+}
+
+/// Next message for the current thread: posted/input, then WM_PAINT, then WM_TIMER.
+fn next_message(e: &mut Emu, filter_hwnd: u32, min: u32, max: u32, remove: bool) -> Option<Msg> {
+    let tid = e.current;
+    let now = e.host.now_ms();
+    let matches = |m: &Msg| (filter_hwnd == 0 || m.hwnd == filter_hwnd) && (min == 0 && max == 0 || (m.message >= min && m.message <= max));
+    let t = e.threads.get_mut(&tid)?;
+    if let Some(i) = t.messages.iter().position(matches) {
+        return if remove { t.messages.remove(i) } else { t.messages.get(i).copied() };
+    }
+    if let Some(q) = e.user.quit {
+        if remove {
+            e.user.quit = None;
+        }
+        return Some(Msg { hwnd: 0, message: WM_QUIT, wparam: q, lparam: 0, time: now as u32 });
+    }
+    let paint = e.user.windows.values().find(|w| w.invalid && w.tid == tid).map(|w| w.hwnd);
+    if let Some(h) = paint {
+        let m = Msg { hwnd: h, message: WM_PAINT, wparam: 0, lparam: 0, time: now as u32 };
+        if matches(&m) {
+            return Some(m);
+        }
+    }
+    for tm in e.user.timers.iter_mut() {
+        if tm.tid == tid && now >= tm.next {
+            let m = Msg { hwnd: tm.hwnd, message: WM_TIMER, wparam: tm.id, lparam: tm.proc_, time: now as u32 };
+            if matches(&m) {
+                if remove {
+                    tm.next = now + tm.interval;
+                }
+                return Some(m);
+            }
+        }
+    }
+    None
+}
+
+fn write_msg(e: &Emu, p: u32, m: &Msg) {
+    e.g.w32(p, m.hwnd);
+    e.g.w32(p + 4, m.message);
+    e.g.w32(p + 8, m.wparam);
+    e.g.w32(p + 12, m.lparam);
+    e.g.w32(p + 16, m.time);
+    e.g.w32(p + 20, e.user.cursor.0 as u32);
+    e.g.w32(p + 24, e.user.cursor.1 as u32);
+}
+
+/// Earliest time a timer of the current thread fires (for GetMessage sleeps).
+fn next_timer(e: &Emu) -> Option<f64> {
+    e.user.timers.iter().filter(|t| t.tid == e.current).map(|t| t.next).fold(None, |a, b| Some(a.map_or(b, |x: f64| x.min(b))))
+}
+
+pub async fn send_message(hwnd: u32, msg: u32, w: u32, l: u32) -> u32 {
+    let proc_ = with(|e| e.user.windows.get(&hwnd).map(|w| w.wndproc).unwrap_or(0));
+    if proc_ == 0 {
+        return 0;
+    }
+    if crate::process::Emu::thunk_id(proc_).is_some() {
+        // DefWindowProc installed as the window procedure
+        return with(|e| def_window_proc(e, hwnd, msg, w, l));
+    }
+    call_guest(proc_, vec![hwnd, msg, w, l]).await
+}
+
+pub fn def_window_proc(e: &mut Emu, hwnd: u32, msg: u32, _w: u32, _l: u32) -> u32 {
+    match msg {
+        WM_NCCREATE => 1,
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            if let Some(w) = e.user.windows.get_mut(&hwnd) {
+                w.invalid = false;
+            }
+            0
+        }
+        WM_CLOSE => {
+            // DestroyWindow semantics are approximated: post WM_DESTROY
+            post(e, hwnd, WM_DESTROY, 0, 0);
+            0
+        }
+        _ => 0,
+    }
+}
+
+fn read_class(e: &Emu, p: u32) -> WndClass {
+    let name_ptr = e.g.u32(p + 36);
+    let name = if name_ptr < 0x10000 { format!("#{name_ptr}") } else { e.g.cstr(name_ptr) };
+    WndClass {
+        style: e.g.u32(p),
+        wndproc: e.g.u32(p + 4),
+        cls_extra: e.g.u32(p + 8),
+        wnd_extra: e.g.u32(p + 12),
+        hinstance: e.g.u32(p + 16),
+        cursor: e.g.u32(p + 24),
+        brush: e.g.u32(p + 28),
+        name,
+    }
+}
+
+async fn create_window(a: Args, wide: bool) -> Ret {
+    let (hwnd, cs) = with(|e| {
+        let read = |p: u32| if p < 0x10000 { format!("#{p}") } else if wide { e.g.wstr(p) } else { e.g.cstr(p) };
+        let class = read(a.get(1));
+        let title = if a.get(2) == 0 { String::new() } else { read(a.get(2)) };
+        let Some(cls) = e.user.classes.get(&class.to_lowercase()).cloned() else {
+            e.log(&format!("CreateWindowEx: unknown class {class}"));
+            set_last_error(e, 1407);
+            return (0, 0);
+        };
+        let style = a.get(3);
+        let cw = 0x8000_0000u32;
+        let (mut x, mut y, mut w, mut h) = (a.i(4), a.i(5), a.i(6), a.i(7));
+        if a.get(4) == cw {
+            x = 0;
+            y = 0;
+        }
+        if a.get(6) == cw {
+            w = 640;
+            h = 480;
+        }
+        let _ = (&mut x, &mut y, &mut w, &mut h);
+        if e.user.next_hwnd == 0 {
+            e.user.next_hwnd = 0x0002_0000;
+        }
+        let hwnd = e.user.next_hwnd;
+        e.user.next_hwnd += 0x10;
+        let tid = e.current;
+        e.user.windows.insert(
+            hwnd,
+            Window {
+                hwnd,
+                class: class.clone(),
+                wndproc: cls.wndproc,
+                style,
+                exstyle: a.get(0),
+                x,
+                y,
+                w,
+                h,
+                parent: a.get(8),
+                visible: style & 0x1000_0000 != 0,
+                title,
+                longs: HashMap::new(),
+                tid,
+                invalid: true,
+                hinstance: a.get(10),
+            },
+        );
+        if e.user.focus == 0 && a.get(8) == 0 {
+            e.user.focus = hwnd;
+            e.user.active = hwnd;
+        }
+        // CREATESTRUCTA
+        let cs = e.alloc(48);
+        let vals = [a.get(11), a.get(10), a.get(9), a.get(8), h as u32, w as u32, y as u32, x as u32, style, a.get(2), a.get(1), a.get(0)];
+        for (i, v) in vals.iter().enumerate() {
+            e.g.w32(cs + 4 * i as u32, *v);
+        }
+        e.log(&format!("CreateWindowEx({class:?}, {:?}, {x},{y} {w}x{h}, style {style:#x}) -> {hwnd:#x}", e.user.windows[&hwnd].title));
+        (hwnd, cs)
+    });
+    if hwnd == 0 {
+        return Ret::V(0);
+    }
+    let ok = send_message(hwnd, WM_NCCREATE, 0, cs).await;
+    if ok == 0 {
+        with(|e| e.user.windows.remove(&hwnd));
+        return Ret::V(0);
+    }
+    let r = send_message(hwnd, WM_CREATE, 0, cs).await;
+    if r as i32 == -1 {
+        with(|e| e.user.windows.remove(&hwnd));
+        return Ret::V(0);
+    }
+    let (w, h, vis) = with(|e| {
+        let w = &e.user.windows[&hwnd];
+        (w.w, w.h, w.visible)
+    });
+    if vis {
+        send_message(hwnd, WM_SHOWWINDOW, 1, 0).await;
+    }
+    send_message(hwnd, WM_SIZE, 0, lparam_xy(w, h)).await;
+    send_message(hwnd, WM_MOVE, 0, 0).await;
+    Ret::V(hwnd)
+}
+
+pub fn register(r: &mut Registry) {
+    r.sync(U, "RegisterClassA", 1, |e, a| {
+        let c = read_class(e, a.get(0));
+        e.log(&format!("RegisterClass({}) wndproc={:#x}", c.name, c.wndproc));
+        e.user.classes.insert(c.name.to_lowercase(), c);
+        Ret::V(0xC000 + e.user.classes.len() as u32)
+    });
+    r.sync(U, "RegisterClassW", 1, |e, a| {
+        let mut c = read_class(e, a.get(0));
+        let p = e.g.u32(a.get(0) + 36);
+        if p >= 0x10000 {
+            c.name = e.g.wstr(p);
+        }
+        e.user.classes.insert(c.name.to_lowercase(), c);
+        Ret::V(0xC000 + e.user.classes.len() as u32)
+    });
+    r.sync(U, "RegisterClassExA", 1, |e, a| {
+        let c = read_class(e, a.get(0) + 4);
+        e.user.classes.insert(c.name.to_lowercase(), c);
+        Ret::V(0xC000 + e.user.classes.len() as u32)
+    });
+    r.asynch(U, "CreateWindowExA", 12, |a| boxed(create_window(a, false)));
+    r.asynch(U, "CreateWindowExW", 12, |a| boxed(create_window(a, true)));
+    r.asynch(U, "DestroyWindow", 1, |a| {
+        boxed(async move {
+            let h = a.get(0);
+            send_message(h, WM_DESTROY, 0, 0).await;
+            send_message(h, WM_NCDESTROY, 0, 0).await;
+            with(|e| {
+                e.user.windows.remove(&h);
+                e.user.timers.retain(|t| t.hwnd != h);
+            });
+            Ret::V(1)
+        })
+    });
+    r.sync(U, "DefWindowProcA", 4, |e, a| Ret::V(def_window_proc(e, a.get(0), a.get(1), a.get(2), a.get(3))));
+    r.sync(U, "DefWindowProcW", 4, |e, a| Ret::V(def_window_proc(e, a.get(0), a.get(1), a.get(2), a.get(3))));
+    r.asynch(U, "SendMessageA", 4, |a| boxed(async move { Ret::V(send_message(a.get(0), a.get(1), a.get(2), a.get(3)).await) }));
+    r.asynch(U, "SendMessageW", 4, |a| boxed(async move { Ret::V(send_message(a.get(0), a.get(1), a.get(2), a.get(3)).await) }));
+    r.asynch(U, "CallWindowProcA", 5, |a| {
+        boxed(async move {
+            let p = a.get(0);
+            if crate::process::Emu::thunk_id(p).is_some() {
+                return Ret::V(with(|e| def_window_proc(e, a.get(1), a.get(2), a.get(3), a.get(4))));
+            }
+            Ret::V(call_guest(p, vec![a.get(1), a.get(2), a.get(3), a.get(4)]).await)
+        })
+    });
+    r.sync(U, "PostMessageA", 4, |e, a| {
+        let ok = post(e, a.get(0), a.get(1), a.get(2), a.get(3));
+        Ret::V(ok as u32)
+    });
+    r.sync(U, "PostThreadMessageA", 4, |e, a| {
+        let time = e.host.now_ms() as u32;
+        match e.threads.get_mut(&a.get(0)) {
+            Some(t) => {
+                t.messages.push_back(Msg { hwnd: 0, message: a.get(1), wparam: a.get(2), lparam: a.get(3), time });
+                Ret::V(1)
+            }
+            None => Ret::V(0),
+        }
+    });
+    r.sync(U, "PostQuitMessage", 1, |e, a| {
+        e.user.quit = Some(a.get(0));
+        Ret::V(0)
+    });
+    r.sync(U, "PeekMessageA", 5, |e, a| {
+        let remove = a.get(4) & 1 != 0;
+        match next_message(e, a.get(1), a.get(2), a.get(3), remove) {
+            Some(m) => {
+                write_msg(e, a.get(0), &m);
+                e.user.peek_count = 0;
+                Ret::V(1)
+            }
+            None => {
+                // a game loop spinning on PeekMessage: let the browser breathe now and then
+                e.user.peek_count += 1;
+                if e.user.peek_count % 64 == 0 {
+                    let t = e.thread();
+                    if t.deadline.take().is_none() {
+                        t.deadline = Some(0.0);
+                        return Ret::Block(Wait::None);
+                    }
+                }
+                Ret::V(0)
+            }
+        }
+    });
+    r.sync(U, "GetMessageA", 4, |e, a| match next_message(e, a.get(1), a.get(2), a.get(3), true) {
+        Some(m) => {
+            write_msg(e, a.get(0), &m);
+            Ret::V((m.message != WM_QUIT) as u32)
+        }
+        None => {
+            let t = next_timer(e);
+            Ret::Block(Wait::Message(t))
+        }
+    });
+    r.sync(U, "WaitMessage", 0, |e, _| {
+        let tid = e.current;
+        if e.threads[&tid].messages.is_empty() {
+            let t = next_timer(e);
+            if e.thread().deadline.take().is_none() {
+                e.thread().deadline = Some(0.0);
+                return Ret::Block(Wait::Message(t));
+            }
+        }
+        Ret::V(1)
+    });
+    r.sync(U, "TranslateMessage", 1, |_, _| Ret::V(0));
+    r.asynch(U, "DispatchMessageA", 1, |a| {
+        boxed(async move {
+            let m = with(|e| Msg {
+                hwnd: e.g.u32(a.get(0)),
+                message: e.g.u32(a.get(0) + 4),
+                wparam: e.g.u32(a.get(0) + 8),
+                lparam: e.g.u32(a.get(0) + 12),
+                time: 0,
+            });
+            if m.message == WM_TIMER && m.lparam != 0 {
+                let t = with(|e| e.host.now_ms() as u32);
+                return Ret::V(call_guest(m.lparam, vec![m.hwnd, WM_TIMER, m.wparam, t]).await);
+            }
+            Ret::V(send_message(m.hwnd, m.message, m.wparam, m.lparam).await)
+        })
+    });
+    r.sync(U, "SetTimer", 4, |e, a| {
+        let now = e.host.now_ms();
+        let id = if a.get(0) == 0 { 0x100 + e.user.timers.len() as u32 } else { a.get(1) };
+        e.user.timers.retain(|t| !(t.hwnd == a.get(0) && t.id == id));
+        let tid = e.current;
+        e.user.timers.push(Timer { hwnd: a.get(0), id, interval: a.get(2).max(10) as f64, next: now + a.get(2).max(10) as f64, proc_: a.get(3), tid });
+        Ret::V(id)
+    });
+    r.sync(U, "KillTimer", 2, |e, a| {
+        e.user.timers.retain(|t| !(t.hwnd == a.get(0) && t.id == a.get(1)));
+        Ret::V(1)
+    });
+    // window state
+    r.sync(U, "ShowWindow", 2, |e, a| {
+        let prev = e.user.windows.get(&a.get(0)).is_some_and(|w| w.visible);
+        if let Some(w) = e.user.windows.get_mut(&a.get(0)) {
+            w.visible = a.get(1) != 0;
+            w.invalid = true;
+        }
+        Ret::V(prev as u32)
+    });
+    r.sync(U, "UpdateWindow", 1, |_, _| Ret::V(1));
+    r.sync(U, "MoveWindow", 6, |e, a| {
+        if let Some(w) = e.user.windows.get_mut(&a.get(0)) {
+            (w.x, w.y, w.w, w.h) = (a.i(1), a.i(2), a.i(3), a.i(4));
+        }
+        let (h, ww, hh) = (a.get(0), a.i(3), a.i(4));
+        post(e, h, WM_SIZE, 0, lparam_xy(ww, hh));
+        Ret::V(1)
+    });
+    r.sync(U, "SetWindowPos", 7, |e, a| {
+        let flags = a.get(6);
+        if let Some(w) = e.user.windows.get_mut(&a.get(0)) {
+            if flags & 2 == 0 {
+                (w.x, w.y) = (a.i(2), a.i(3));
+            }
+            if flags & 1 == 0 {
+                (w.w, w.h) = (a.i(4), a.i(5));
+            }
+            if flags & 0x40 != 0 {
+                w.visible = true;
+            }
+        }
+        Ret::V(1)
+    });
+    r.sync(U, "GetWindowRect", 2, |e, a| {
+        let (x, y, w, h) = window_rect(e, a.get(0));
+        write_rect(e, a.get(1), x, y, x + w, y + h);
+        Ret::V(1)
+    });
+    r.sync(U, "GetClientRect", 2, |e, a| {
+        let (_, _, w, h) = window_rect(e, a.get(0));
+        write_rect(e, a.get(1), 0, 0, w, h);
+        Ret::V(1)
+    });
+    r.sync(U, "GetWindowInfo", 2, |e, a| {
+        let (x, y, w, h) = window_rect(e, a.get(0));
+        let p = a.get(1);
+        e.g.fill(p + 4, 56, 0);
+        write_rect(e, p + 4, x, y, x + w, y + h);
+        write_rect(e, p + 20, x, y, x + w, y + h);
+        let (st, ex) = e.user.windows.get(&a.get(0)).map_or((0, 0), |w| (w.style, w.exstyle));
+        e.g.w32(p + 36, st);
+        e.g.w32(p + 40, ex);
+        Ret::V(1)
+    });
+    r.sync(U, "GetWindowPlacement", 2, |e, a| {
+        let (x, y, w, h) = window_rect(e, a.get(0));
+        let p = a.get(1);
+        e.g.w32(p + 4, 0);
+        e.g.w32(p + 8, 1);
+        write_rect(e, p + 28, x, y, x + w, y + h);
+        Ret::V(1)
+    });
+    r.sync(U, "AdjustWindowRect", 3, |_, _| Ret::V(1));
+    r.sync(U, "AdjustWindowRectEx", 4, |_, _| Ret::V(1));
+    r.sync(U, "ClientToScreen", 2, |e, a| {
+        let (x, y, _, _) = window_rect(e, a.get(0));
+        let p = a.get(1);
+        e.g.w32(p, (e.g.u32(p) as i32 + x) as u32);
+        e.g.w32(p + 4, (e.g.u32(p + 4) as i32 + y) as u32);
+        Ret::V(1)
+    });
+    r.sync(U, "ScreenToClient", 2, |e, a| {
+        let (x, y, _, _) = window_rect(e, a.get(0));
+        let p = a.get(1);
+        e.g.w32(p, (e.g.u32(p) as i32 - x) as u32);
+        e.g.w32(p + 4, (e.g.u32(p + 4) as i32 - y) as u32);
+        Ret::V(1)
+    });
+    r.sync(U, "OffsetRect", 3, |e, a| {
+        let p = a.get(0);
+        for (i, d) in [(0, a.i(1)), (4, a.i(2)), (8, a.i(1)), (12, a.i(2))] {
+            e.g.w32(p + i, (e.g.u32(p + i) as i32 + d) as u32);
+        }
+        Ret::V(1)
+    });
+    r.sync(U, "GetWindowLongA", 2, |e, a| Ret::V(get_long(e, a.get(0), a.i(1))));
+    r.sync(U, "GetWindowLongW", 2, |e, a| Ret::V(get_long(e, a.get(0), a.i(1))));
+    r.sync(U, "SetWindowLongA", 3, |e, a| Ret::V(set_long(e, a.get(0), a.i(1), a.get(2))));
+    r.sync(U, "SetWindowLongW", 3, |e, a| Ret::V(set_long(e, a.get(0), a.i(1), a.get(2))));
+    r.sync(U, "IsWindow", 1, |e, a| Ret::V(e.user.windows.contains_key(&a.get(0)) as u32));
+    r.sync(U, "IsWindowVisible", 1, |e, a| Ret::V(e.user.windows.get(&a.get(0)).is_some_and(|w| w.visible) as u32));
+    r.sync(U, "IsWindowEnabled", 1, |_, _| Ret::V(1));
+    r.sync(U, "IsIconic", 1, |_, _| Ret::V(0));
+    r.sync(U, "IsZoomed", 1, |_, _| Ret::V(0));
+    r.sync(U, "SetFocus", 1, |e, a| {
+        let old = e.user.focus;
+        e.user.focus = a.get(0);
+        Ret::V(old)
+    });
+    r.sync(U, "GetFocus", 0, |e, _| Ret::V(e.user.focus));
+    r.sync(U, "SetActiveWindow", 1, |e, a| {
+        let old = e.user.active;
+        e.user.active = a.get(0);
+        Ret::V(old)
+    });
+    r.sync(U, "GetActiveWindow", 0, |e, _| Ret::V(e.user.active));
+    r.sync(U, "GetForegroundWindow", 0, |e, _| Ret::V(e.user.active));
+    r.sync(U, "SetForegroundWindow", 1, |_, _| Ret::V(1));
+    r.sync(U, "SetCapture", 1, |e, a| {
+        let old = e.user.capture;
+        e.user.capture = a.get(0);
+        Ret::V(old)
+    });
+    r.sync(U, "ReleaseCapture", 0, |e, _| {
+        e.user.capture = 0;
+        Ret::V(1)
+    });
+    r.sync(U, "GetDesktopWindow", 0, |_, _| Ret::V(DESKTOP));
+    r.sync(U, "SetWindowTextA", 2, |e, a| {
+        let t = e.g.cstr(a.get(1));
+        if let Some(w) = e.user.windows.get_mut(&a.get(0)) {
+            w.title = t;
+        }
+        Ret::V(1)
+    });
+    r.sync(U, "GetWindowTextA", 3, |e, a| {
+        let t = e.user.windows.get(&a.get(0)).map(|w| w.title.clone()).unwrap_or_default();
+        Ret::V(e.g.put_cstr(a.get(1), &t, a.get(2)))
+    });
+    r.asynch(U, "EnumWindows", 2, |a| {
+        boxed(async move {
+            let hs: Vec<u32> = with(|e| e.user.windows.keys().copied().collect());
+            for h in hs {
+                if call_guest(a.get(0), vec![h, a.get(1)]).await == 0 {
+                    break;
+                }
+            }
+            Ret::V(1)
+        })
+    });
+    r.sync(U, "WindowFromPoint", 2, |e, _| Ret::V(e.user.main_window().map_or(0, |w| w.hwnd)));
+    r.sync(U, "InvalidateRect", 3, |e, a| {
+        let h = a.get(0);
+        for w in e.user.windows.values_mut() {
+            if h == 0 || w.hwnd == h {
+                w.invalid = true;
+            }
+        }
+        Ret::V(1)
+    });
+    r.sync(U, "ValidateRect", 2, |e, a| {
+        if let Some(w) = e.user.windows.get_mut(&a.get(0)) {
+            w.invalid = false;
+        }
+        Ret::V(1)
+    });
+    r.sync(U, "BeginPaint", 2, |e, a| {
+        if let Some(w) = e.user.windows.get_mut(&a.get(0)) {
+            w.invalid = false;
+        }
+        let (_, _, w, h) = window_rect(e, a.get(0));
+        let dc = super::gdi32::window_dc(e, a.get(0));
+        let p = a.get(1);
+        e.g.fill(p, 64, 0);
+        e.g.w32(p, dc);
+        write_rect(e, p + 8, 0, 0, w, h);
+        Ret::V(dc)
+    });
+    r.sync(U, "EndPaint", 2, |_, _| Ret::V(1));
+    r.sync(U, "GetDC", 1, |e, a| Ret::V(super::gdi32::window_dc(e, a.get(0))));
+    r.sync(U, "ReleaseDC", 2, |_, _| Ret::V(1));
+    r.sync(U, "FillRect", 3, |_, _| Ret::V(1));
+    r.sync(U, "DrawTextA", 5, |_, _| Ret::V(16));
+    r.sync(U, "DrawTextExA", 6, |_, _| Ret::V(16));
+    r.sync(U, "GetSystemMetrics", 1, |_, a| {
+        Ret::V(match a.get(0) {
+            0 | 16 | 78 => SCREEN_W,
+            1 | 17 | 79 => SCREEN_H,
+            4 => 19,
+            5 | 6 | 7 | 8 | 32 | 33 => 3,
+            11 | 12 => 32,
+            13 | 14 => 32,
+            43 => 3, // SM_CMOUSEBUTTONS
+            75 => 1, // SM_MOUSEWHEELPRESENT
+            80 => 1, // SM_CMONITORS
+            _ => 0,
+        })
+    });
+    r.sync(U, "SystemParametersInfoA", 4, |e, a| {
+        if a.get(0) == 0x30 && a.get(2) != 0 {
+            write_rect(e, a.get(2), 0, 0, SCREEN_W as i32, SCREEN_H as i32 - 40);
+        } else if a.get(2) != 0 && matches!(a.get(0), 0x10 | 0x2000 | 0x3A | 0x2C) {
+            e.g.w32(a.get(2), 0);
+        }
+        Ret::V(1)
+    });
+    r.sync(U, "GetSysColor", 1, |_, _| Ret::V(0x00C0_C0C0));
+    r.sync(U, "GetSysColorBrush", 1, |_, a| Ret::V(0x0010_0000 + a.get(0)));
+    r.sync(U, "LoadIconA", 2, |_, a| Ret::V(0x0003_0000 + (a.get(1) & 0xFFFF)));
+    r.sync(U, "LoadCursorA", 2, |_, a| Ret::V(0x0004_0000 + (a.get(1) & 0xFFFF)));
+    r.sync(U, "LoadImageA", 6, |_, _| Ret::V(0x0005_0001));
+    r.sync(U, "CreateCursor", 7, |_, _| Ret::V(0x0004_1000));
+    r.sync(U, "DestroyCursor", 1, |_, _| Ret::V(1));
+    r.sync(U, "SetCursor", 1, |e, a| {
+        let old = e.user.cursor_handle;
+        e.user.cursor_handle = a.get(0);
+        Ret::V(old)
+    });
+    r.sync(U, "ShowCursor", 1, |_, a| Ret::V(if a.get(0) != 0 { 1 } else { u32::MAX }));
+    r.sync(U, "GetCursorPos", 1, |e, a| {
+        let (x, y) = e.user.cursor;
+        let (wx, wy, _, _) = e.user.main_window().map_or((0, 0, 0, 0), |w| (w.x, w.y, w.w, w.h));
+        e.g.w32(a.get(0), (x + wx) as u32);
+        e.g.w32(a.get(0) + 4, (y + wy) as u32);
+        Ret::V(1)
+    });
+    r.sync(U, "SetCursorPos", 2, |_, _| Ret::V(1));
+    r.sync(U, "ClipCursor", 1, |_, _| Ret::V(1));
+    r.sync(U, "GetAsyncKeyState", 1, |e, a| Ret::V(if e.user.keys[(a.get(0) & 0xFF) as usize] { 0x8000 } else { 0 }));
+    r.sync(U, "GetKeyState", 1, |e, a| Ret::V(if e.user.keys[(a.get(0) & 0xFF) as usize] { 0xFFFF_8000 } else { 0 }));
+    r.sync(U, "ChangeDisplaySettingsA", 2, |_, _| Ret::V(0));
+    r.sync(U, "EnumDisplaySettingsA", 3, |e, a| {
+        let modes = [(SCREEN_W, SCREEN_H, 32), (800, 600, 32), (640, 480, 32), (SCREEN_W, SCREEN_H, 16), (800, 600, 16), (640, 480, 16)];
+        let i = a.get(1);
+        let m = if i == 0xFFFF_FFFF || i == 0xFFFF_FFFE { Some(modes[0]) } else { modes.get(i as usize).copied() };
+        let Some((w, h, bpp)) = m else { return Ret::V(0) };
+        let p = a.get(2);
+        e.g.fill(p + 32, 124, 0);
+        e.g.w16(p + 36, 156);
+        e.g.w32(p + 104, bpp);
+        e.g.w32(p + 108, w);
+        e.g.w32(p + 112, h);
+        e.g.w32(p + 120, 60);
+        e.g.w32(p + 40, 0x5C_0000);
+        Ret::V(1)
+    });
+    r.sync(U, "MessageBoxA", 4, |e, a| {
+        let text = e.g.cstr(a.get(1));
+        let cap = e.g.cstr(a.get(2));
+        e.log(&format!("MessageBox [{cap}]: {text}"));
+        Ret::V(if a.get(3) & 0xF == 4 { 6 } else { 1 })
+    });
+    r.sync(U, "MessageBoxW", 4, |e, a| {
+        let text = e.g.wstr(a.get(1));
+        let cap = e.g.wstr(a.get(2));
+        e.log(&format!("MessageBox [{cap}]: {text}"));
+        Ret::V(1)
+    });
+    r.sync(U, "DialogBoxIndirectParamA", 5, |e, _| {
+        e.log("DialogBoxIndirectParamA: dialogs are not supported, returning IDCANCEL");
+        Ret::V(2)
+    });
+    r.sync(U, "EndDialog", 2, |_, _| Ret::V(1));
+    r.sync(U, "GetDlgItem", 2, |_, _| Ret::V(0));
+    r.sync(U, "IsDialogMessageA", 2, |_, _| Ret::V(0));
+    r.sync(U, "CreateCaret", 4, |_, _| Ret::V(1));
+    r.sync(U, "DestroyCaret", 0, |_, _| Ret::V(1));
+    r.sync(U, "SetCaretPos", 2, |_, _| Ret::V(1));
+    r.sync(U, "ShowCaret", 1, |_, _| Ret::V(1));
+    r.sync(U, "HideCaret", 1, |_, _| Ret::V(1));
+    r.sync(U, "OpenClipboard", 1, |_, _| Ret::V(0));
+    r.sync(U, "CloseClipboard", 0, |_, _| Ret::V(1));
+    r.sync(U, "EmptyClipboard", 0, |_, _| Ret::V(1));
+    r.sync(U, "GetClipboardData", 1, |_, _| Ret::V(0));
+    r.sync(U, "SetClipboardData", 2, |_, _| Ret::V(0));
+    r.sync(U, "RegisterWindowMessageA", 1, |e, a| {
+        let n = e.g.cstr(a.get(0));
+        let len = e.user.reg_messages.len() as u32;
+        Ret::V(*e.user.reg_messages.entry(n).or_insert(0xC100 + len))
+    });
+    r.cdecl(U, "wsprintfA", |e, a| {
+        let s = format_printf(e, a.get(1), a.addr(2), false);
+        Ret::V(e.g.put_cstr(a.get(0), &s, 1025))
+    });
+}
+
+fn window_rect(e: &Emu, h: u32) -> (i32, i32, i32, i32) {
+    if h == DESKTOP || h == 0 {
+        return (0, 0, SCREEN_W as i32, SCREEN_H as i32);
+    }
+    e.user.windows.get(&h).map_or((0, 0, 0, 0), |w| (w.x, w.y, w.w, w.h))
+}
+
+fn write_rect(e: &Emu, p: u32, l: i32, t: i32, r: i32, b: i32) {
+    e.g.w32(p, l as u32);
+    e.g.w32(p + 4, t as u32);
+    e.g.w32(p + 8, r as u32);
+    e.g.w32(p + 12, b as u32);
+}
+
+fn get_long(e: &Emu, h: u32, idx: i32) -> u32 {
+    let Some(w) = e.user.windows.get(&h) else { return 0 };
+    match idx {
+        -4 => w.wndproc,
+        -16 => w.style,
+        -20 => w.exstyle,
+        -6 => w.hinstance,
+        -8 => w.parent,
+        _ => w.longs.get(&idx).copied().unwrap_or(0),
+    }
+}
+
+fn set_long(e: &mut Emu, h: u32, idx: i32, v: u32) -> u32 {
+    let old = get_long(e, h, idx);
+    let Some(w) = e.user.windows.get_mut(&h) else { return 0 };
+    match idx {
+        -4 => w.wndproc = v,
+        -16 => w.style = v,
+        -20 => w.exstyle = v,
+        _ => {
+            w.longs.insert(idx, v);
+        }
+    }
+    old
+}
+
+/// printf-style formatting with arguments read from guest memory at "args".
+pub fn format_printf(e: &Emu, fmt_ptr: u32, mut args: u32, wide: bool) -> String {
+    let fmt = if wide { e.g.wstr(fmt_ptr) } else { e.g.cstr(fmt_ptr) };
+    let mut out = String::new();
+    let mut it = fmt.chars().peekable();
+    let mut next = || {
+        let v = e.g.u32(args);
+        args += 4;
+        v
+    };
+    while let Some(c) = it.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        let mut flags = String::new();
+        while let Some(&f) = it.peek() {
+            if "-+ #0".contains(f) {
+                flags.push(f);
+                it.next();
+            } else {
+                break;
+            }
+        }
+        let mut width = String::new();
+        while let Some(&d) = it.peek() {
+            if d.is_ascii_digit() || d == '*' {
+                width.push(d);
+                it.next();
+            } else {
+                break;
+            }
+        }
+        let mut prec: Option<usize> = None;
+        if it.peek() == Some(&'.') {
+            it.next();
+            let mut p = String::new();
+            while let Some(&d) = it.peek() {
+                if d.is_ascii_digit() {
+                    p.push(d);
+                    it.next();
+                } else {
+                    break;
+                }
+            }
+            prec = p.parse().ok();
+        }
+        while matches!(it.peek(), Some('l') | Some('h') | Some('I') | Some('6') | Some('4')) {
+            it.next();
+        }
+        let w: usize = if width == "*" { next() as usize } else { width.parse().unwrap_or(0) };
+        let left = flags.contains('-');
+        let zero = flags.contains('0') && !left;
+        let body = match it.next() {
+            Some('d') | Some('i') => (next() as i32).to_string(),
+            Some('u') => next().to_string(),
+            Some('x') => format!("{:x}", next()),
+            Some('X') => format!("{:X}", next()),
+            Some('c') => char::from_u32(next() & 0xFF).unwrap_or('?').to_string(),
+            Some('s') => {
+                let p = next();
+                let s = if wide { e.g.wstr(p) } else { e.g.cstr(p) };
+                match prec {
+                    Some(n) => s.chars().take(n).collect(),
+                    None => s,
+                }
+            }
+            Some('S') => e.g.wstr(next()),
+            Some('p') => format!("{:08X}", next()),
+            Some('%') => "%".into(),
+            Some(other) => format!("%{other}"),
+            None => String::new(),
+        };
+        let pad = w.saturating_sub(body.chars().count());
+        if left {
+            out.push_str(&body);
+            out.extend(std::iter::repeat_n(' ', pad));
+        } else if zero {
+            let (sign, digits) = if let Some(d) = body.strip_prefix('-') { ("-", d.to_string()) } else { ("", body.clone()) };
+            out.push_str(sign);
+            out.extend(std::iter::repeat_n('0', pad));
+            out.push_str(&digits);
+        } else {
+            out.extend(std::iter::repeat_n(' ', pad));
+            out.push_str(&body);
+        }
+    }
+    out
+}

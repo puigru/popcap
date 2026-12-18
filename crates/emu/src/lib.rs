@@ -1,0 +1,16 @@
+//! emu: runs a 32-bit Windows program whose code is recompiled by x86jit.
+//!
+//! The crate is platform independent; the embedding (browser or Node, see the
+//! "web" crate) implements [host::Host] to install generated wasm modules and
+//! to provide time, graphics, audio and input.
+
+pub mod api;
+pub mod gfx;
+pub mod host;
+pub mod mem;
+pub mod pe;
+pub mod process;
+pub mod thread;
+pub mod vfs;
+
+pub use process::{with, Emu};

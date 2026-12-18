@@ -276,6 +276,15 @@ impl<'a> Emitter<'a> {
             self.e(I::End);
             self.cur = k as u32;
             self.extra = 0;
+            if self.opts.trace_blocks {
+                self.store_state(opt::ALL_REGS & self.modified);
+                self.e(I::LocalGet(CPU));
+                self.e(I::I32Const(abi::helper::TRACE));
+                self.e(I::I32Const(b.addr as i32));
+                self.e(I::I32Const(0));
+                self.e(I::Call(F_HELPER));
+                self.e(I::Drop);
+            }
             for inst in &b.insts {
                 self.inst(inst);
             }
@@ -937,4 +946,133 @@ fn bin64(op: BinOp) -> I<'static> {
         GeS => I::I64GeS,
         GeU => I::I64GeU,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Runtime glue modules
+
+/// Module exporting "run(cpu, eip) -> i32": the per-thread dispatch loop.
+/// It returns the stop address (thread exit, process exit or error).
+pub fn emit_dispatcher_module() -> Vec<u8> {
+    let mut m = Module::new();
+    let mut types = TypeSection::new();
+    let imp = module_prelude(&mut m, &mut types);
+    types.ty().function([ValType::I32, ValType::I32], [ValType::I32]); // type 4
+    let mut funcs = FunctionSection::new();
+    funcs.function(4);
+    let mut exports = ExportSection::new();
+    exports.export("run", ExportKind::Func, F_SELF);
+    let mut f = WFunc::new([]);
+    // loop { eip = table[lookup(eip)](cpu); if stop(eip) return eip }
+    f.instruction(&I::Loop(BlockType::Empty));
+    f.instruction(&I::LocalGet(0));
+    f.instruction(&I::LocalGet(1));
+    f.instruction(&I::Call(F_LOOKUP));
+    f.instruction(&I::CallIndirect { type_index: TY_FN, table_index: 0 });
+    f.instruction(&I::LocalTee(1));
+    for stop in [abi::THREAD_EXIT, abi::PROCESS_EXIT, abi::EXIT_UNIMPLEMENTED] {
+        f.instruction(&I::LocalGet(1));
+        f.instruction(&I::I32Const(stop as i32));
+        f.instruction(&I::I32Eq);
+        f.instruction(&I::If(BlockType::Empty));
+        f.instruction(&I::LocalGet(1));
+        f.instruction(&I::Return);
+        f.instruction(&I::End);
+    }
+    f.instruction(&I::Drop);
+    f.instruction(&I::Br(0));
+    f.instruction(&I::End);
+    f.instruction(&I::Unreachable);
+    f.instruction(&I::End);
+    let mut code = CodeSection::new();
+    code.function(&f);
+    m.section(&types);
+    m.section(&imp);
+    m.section(&funcs);
+    m.section(&exports);
+    m.section(&code);
+    m.finish()
+}
+
+/// Module exporting "t<i>" for each API thunk id: calls host(cpu, id) and
+/// implements the BLOCK (suspend via wait) and CALLBACK (run guest code) protocol.
+/// Extra imports: rt.host (cpu, id) -> i32 and rt.wait (cpu) -> () [JSPI suspending].
+pub fn emit_thunk_module(ids: &[u32]) -> Vec<u8> {
+    let mut m = Module::new();
+    let mut types = TypeSection::new();
+    let mut imp = module_prelude(&mut m, &mut types);
+    types.ty().function([ValType::I32, ValType::I32], [ValType::I32]); // 4: host
+    imp.import("rt", "host", EntityType::Function(4));
+    imp.import("rt", "wait", EntityType::Function(TY_YIELD));
+    const F_HOST: u32 = 3;
+    const F_WAIT: u32 = 4;
+    let first = 5;
+    let mut funcs = FunctionSection::new();
+    let mut exports = ExportSection::new();
+    let mut code = CodeSection::new();
+    for (k, &id) in ids.iter().enumerate() {
+        funcs.function(TY_FN);
+        exports.export(&format!("t{id}"), ExportKind::Func, first + k as u32);
+        let mut f = WFunc::new([(3, ValType::I32)]); // 1 = r, 2 = e, 3 = id passed to host
+        f.instruction(&I::I32Const(id as i32));
+        f.instruction(&I::LocalSet(3));
+        f.instruction(&I::Loop(BlockType::Empty)); // $again
+        f.instruction(&I::LocalGet(0));
+        f.instruction(&I::LocalGet(3));
+        f.instruction(&I::Call(F_HOST));
+        // later calls resume the same API invocation
+        f.instruction(&I::I32Const((id | abi::HOST_RESUME) as i32));
+        f.instruction(&I::LocalSet(3));
+        f.instruction(&I::LocalTee(1));
+        f.instruction(&I::I32Const(abi::HOST_BLOCK as i32));
+        f.instruction(&I::I32Eq);
+        f.instruction(&I::If(BlockType::Empty));
+        f.instruction(&I::LocalGet(0));
+        f.instruction(&I::Call(F_WAIT));
+        f.instruction(&I::Br(1));
+        f.instruction(&I::End);
+        f.instruction(&I::LocalGet(1));
+        f.instruction(&I::I32Const(abi::HOST_CALLBACK as i32));
+        f.instruction(&I::I32Eq);
+        f.instruction(&I::If(BlockType::Empty));
+        // e = cpu.eip; loop { e = table[lookup(e)](cpu) } until e == CALLBACK_RET (or a stop address)
+        f.instruction(&I::LocalGet(0));
+        f.instruction(&I::I32Load(mem(abi::CPU_EIP as u64, 2)));
+        f.instruction(&I::LocalSet(2));
+        f.instruction(&I::Loop(BlockType::Empty));
+        f.instruction(&I::LocalGet(0));
+        f.instruction(&I::LocalGet(2));
+        f.instruction(&I::Call(F_LOOKUP));
+        f.instruction(&I::CallIndirect { type_index: TY_FN, table_index: 0 });
+        f.instruction(&I::LocalTee(2));
+        f.instruction(&I::I32Const(abi::CALLBACK_RET as i32));
+        f.instruction(&I::I32Ne);
+        f.instruction(&I::If(BlockType::Empty));
+        for stop in [abi::THREAD_EXIT, abi::PROCESS_EXIT, abi::EXIT_UNIMPLEMENTED] {
+            f.instruction(&I::LocalGet(2));
+            f.instruction(&I::I32Const(stop as i32));
+            f.instruction(&I::I32Eq);
+            f.instruction(&I::If(BlockType::Empty));
+            f.instruction(&I::LocalGet(2));
+            f.instruction(&I::Return);
+            f.instruction(&I::End);
+        }
+        f.instruction(&I::Br(1));
+        f.instruction(&I::End);
+        f.instruction(&I::End); // inner loop
+        f.instruction(&I::I32Const((id | abi::HOST_RESUME | abi::HOST_RESUME_CALLBACK) as i32));
+        f.instruction(&I::LocalSet(3));
+        f.instruction(&I::Br(1)); // call host again with the callback result
+        f.instruction(&I::End);
+        f.instruction(&I::End); // $again
+        f.instruction(&I::LocalGet(1));
+        f.instruction(&I::End);
+        code.function(&f);
+    }
+    m.section(&types);
+    m.section(&imp);
+    m.section(&funcs);
+    m.section(&exports);
+    m.section(&code);
+    m.finish()
 }

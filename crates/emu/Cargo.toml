@@ -1,0 +1,8 @@
+[package]
+name = "emu"
+description = "Windows (Win32) process emulation on top of x86jit: PE loader, threads, Win32/DirectX APIs"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+x86jit = { path = "../x86jit" }

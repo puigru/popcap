@@ -95,7 +95,27 @@ pub mod helper {
     pub const FLDENV: i32 = 21;
     pub const FBLD: i32 = 22;
     pub const FBSTP: i32 = 23;
+    /// debug tracing: a = block address
+    pub const TRACE: i32 = 24;
 }
 
 /// Special next-eip values returned by generated code.
 pub const EXIT_UNIMPLEMENTED: u32 = 0xFFFF_FFF0;
+
+/// Results of the "host" import used by API thunks.
+pub const HOST_BLOCK: u32 = 0xFFFF_FFFF;
+pub const HOST_CALLBACK: u32 = 0xFFFF_FFFE;
+/// Set in the id passed to "host" when an API call resumes after a wait or a callback.
+pub const HOST_RESUME: u32 = 0x8000_0000;
+/// Additionally set when the resume follows a guest callback (CALLBACK_RET reached).
+pub const HOST_RESUME_CALLBACK: u32 = 0x4000_0000;
+/// Guest return address pushed by the runtime before calling guest callbacks.
+pub const CALLBACK_RET: u32 = 0x3FFF_FFF0;
+/// Guest return address of a thread's start routine; returning there ends the thread.
+pub const THREAD_EXIT: u32 = 0x3FFF_FFE0;
+/// Returned by ExitProcess and fatal errors: every frame unwinds to the dispatcher.
+pub const PROCESS_EXIT: u32 = 0x3FFF_FFD0;
+
+pub fn is_stop_address(a: u32) -> bool {
+    a == THREAD_EXIT || a == PROCESS_EXIT || a == EXIT_UNIMPLEMENTED
+}

@@ -32,11 +32,13 @@ pub struct Options {
     pub guest_base: u32,
     /// Base address of the code lookup table (see [abi]).
     pub max_blocks: usize,
+    /// Debug: call helper TRACE(block address) at the start of every block.
+    pub trace_blocks: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { guest_base: 0, max_blocks: 4096 }
+        Options { guest_base: 0, max_blocks: 4096, trace_blocks: false }
     }
 }
 
