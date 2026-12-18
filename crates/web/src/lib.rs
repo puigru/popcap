@@ -433,6 +433,7 @@ pub fn rt_start(exe: &str, trace: &str) -> Result<(), JsValue> {
     let res = with(|e| -> Result<(), String> {
         e.trace_api = trace.split(',').filter(|s| !s.is_empty()).map(String::from).collect();
         e.trace_blocks = e.trace_api.contains("blocks");
+        e.watch = e.trace_api.iter().find_map(|t| t.strip_prefix("watch:")).and_then(|a| u32::from_str_radix(a, 16).ok()).map(|a| (a, 0));
         let path = format!("{}\\{}", e.vfs.game_dir, exe);
         let key = e.vfs.file_key(&path);
         let data = e.vfs.data(&key).ok_or(format!("{path} not found"))?.clone();

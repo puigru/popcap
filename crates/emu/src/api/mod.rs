@@ -407,6 +407,16 @@ pub fn dispatch(cpu: u32, raw_id: u32) -> u32 {
             }
         }
         let name = &e.thunks[id as usize].name;
+        if let Some((addr, last)) = e.watch {
+            let v = e.g.u32(addr);
+            if v != last {
+                e.watch = Some((addr, v));
+                let esp = e.cpu_reg(cpu, 4);
+                let msg = format!("watch {addr:#x}: {last:#x} -> {v:#x} before {}!{} from {:#x}", e.thunks[id as usize].dll, e.thunks[id as usize].name, e.g.u32(esp));
+                e.log(&msg);
+            }
+        }
+        let name = &e.thunks[id as usize].name;
         if e.trace_api.contains(name) || e.trace_api.contains("*") {
             let esp = e.cpu_reg(cpu, 4);
             let a = read_args(e, esp, 4);

@@ -77,6 +77,8 @@ pub struct Emu {
     pub stats: Stats,
     pub stopped: Option<String>,
     pub trace_api: HashSet<String>,
+    /// debug ("watch:ADDR" in the trace list): (address, last value) checked at every API call
+    pub watch: Option<(u32, u32)>,
     pub fatal_unimplemented: bool,
     pub exception_filter: u32,
     pub exit_code: Option<u32>,
@@ -171,6 +173,7 @@ impl Emu {
             stats: Stats::default(),
             stopped: None,
             trace_api: HashSet::new(),
+            watch: None,
             fatal_unimplemented: true,
             exception_filter: 0,
             exit_code: None,

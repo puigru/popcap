@@ -144,6 +144,12 @@ function finish() {
   if (tier2) console.log('tier 2 cache hits:', cacheHits);
   console.log(rt.rt_stats());
   if ((opt.trace ?? '').includes('blocks')) console.log(rt.rt_trace_dump(Number(opt.dump ?? 60)));
+  // --memdump=HEXADDR:HEXLEN:FILE writes guest memory (e.g. an unpacked DLL image)
+  if (opt.memdump) {
+    const [a, n, file] = opt.memdump.split(':');
+    fs.writeFileSync(file, new Uint8Array(wasm.memory.buffer, rt.rt_guest_base() + parseInt(a, 16), parseInt(n, 16)));
+    console.log('dumped', n, 'bytes at', a, 'to', file);
+  }
   process.exit(0);
 }
 function* walk(d) {
