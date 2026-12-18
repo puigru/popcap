@@ -639,7 +639,14 @@ pub fn register(r: &mut Registry) {
         create_file(e, &p, a.get(1), a.get(4))
     });
     r.sync(K, "ReadFile", 5, |e, a| {
-        let (h, buf, n, out) = (a.get(0), a.get(1), a.get(2), a.get(3));
+        let (h, buf, n, out, ov) = (a.get(0), a.get(1), a.get(2), a.get(3), a.get(4));
+        // OVERLAPPED: the position comes from the request
+        if ov != 0 {
+            let off = e.g.u32(ov + 8) as u64 | (e.g.u32(ov + 12) as u64) << 32;
+            if let Some(Object::File(f)) = e.objects.map.get_mut(&h) {
+                f.pos = off;
+            }
+        }
         let Some(Object::File(f)) = e.objects.map.get_mut(&h) else { return Ret::V(0) };
         let (key, pos) = (f.key.clone(), f.pos);
         let data = e.vfs.data(&key).map(|d| d.as_slice()).unwrap_or(&[]);
@@ -653,13 +660,23 @@ pub fn register(r: &mut Registry) {
         if out != 0 {
             e.g.w32(out, chunk.len() as u32);
         }
+        if ov != 0 {
+            complete_overlapped(e, ov, chunk.len() as u32);
+        }
         Ret::V(1)
     });
     r.sync(K, "WriteFile", 5, |e, a| {
-        let (h, buf, n, out) = (a.get(0), a.get(1), a.get(2), a.get(3));
+        let (h, buf, n, out, ov) = (a.get(0), a.get(1), a.get(2), a.get(3), a.get(4));
         let bytes = e.g.slice(buf, n as usize).to_vec();
         if out != 0 {
             e.g.w32(out, n);
+        }
+        if ov != 0 {
+            let off = e.g.u32(ov + 8) as u64 | (e.g.u32(ov + 12) as u64) << 32;
+            if let Some(Object::File(f)) = e.objects.map.get_mut(&h) {
+                f.pos = off;
+            }
+            complete_overlapped(e, ov, n);
         }
         if h == STD_OUT || h == STD_ERR {
             e.log(&format!("stdout: {}", String::from_utf8_lossy(&bytes).trim_end()));
@@ -1225,6 +1242,17 @@ fn cached_str(e: &mut Emu, key: &str, s: &str, wide: bool) -> u32 {
 fn init_cs(e: &mut Emu, cs: u32) {
     e.g.fill(cs, 24, 0);
     e.g.w32(cs + 4, 0xFFFF_FFFF);
+}
+
+/// I/O completes synchronously: fill OVERLAPPED.Internal/InternalHigh and
+/// signal its event.
+fn complete_overlapped(e: &mut Emu, ov: u32, n: u32) {
+    e.g.w32(ov, 0);
+    e.g.w32(ov + 4, n);
+    let ev = e.g.u32(ov + 16);
+    if let Some(Object::Event { signaled, .. }) = e.objects.get(ev) {
+        *signaled = true;
+    }
 }
 
 fn create_named(e: &mut Emu, name_ptr: u32, obj: Object) -> Ret {
