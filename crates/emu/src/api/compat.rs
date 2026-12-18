@@ -115,10 +115,41 @@ fn time_set_event(e: &mut Emu, delay: u32, proc_: u32, user: u32, flags: u32) ->
     id
 }
 
+fn volume_information(e: &mut Emu, a: &Args, wide: bool) -> Ret {
+    let put = |e: &mut Emu, p: u32, cap: u32, s: &str| {
+        if p != 0 && cap != 0 {
+            if wide {
+                e.g.put_wstr(p, s, cap);
+            } else {
+                e.g.put_cstr(p, s, cap);
+            }
+        }
+    };
+    put(e, a.get(1), a.get(2), "");
+    for (p, v) in [(a.get(3), 0x1234_ABCD), (a.get(4), 255), (a.get(5), 0x0002_00FF)] {
+        if p != 0 {
+            e.g.w32(p, v);
+        }
+    }
+    put(e, a.get(6), a.get(7), "NTFS");
+    Ret::V(1)
+}
+
 pub fn register(r: &mut Registry) {
     register_more(r);
     // -------------------------------------------------------------- kernel32
     r.sync(K, "DisableThreadLibraryCalls", 1, |_, _| Ret::V(1));
+    // one emulated CPU: every mask is 1
+    r.sync(K, "SetThreadAffinityMask", 2, |_, _| Ret::V(1));
+    r.sync(K, "SetProcessAffinityMask", 2, |_, _| Ret::V(1));
+    r.sync(K, "GetProcessAffinityMask", 3, |e, a| {
+        e.g.w32(a.get(1), 1);
+        e.g.w32(a.get(2), 1);
+        Ret::V(1)
+    });
+    // drive C: is a fixed NTFS volume with a stable serial number
+    r.sync(K, "GetVolumeInformationA", 8, |e, a| volume_information(e, a, false));
+    r.sync(K, "GetVolumeInformationW", 8, |e, a| volume_information(e, a, true));
     r.sync(K, "SetCurrentDirectoryW", 1, |e, a| {
         let p = e.g.wstr(a.get(0));
         if e.vfs.exists_dir(&p) {
