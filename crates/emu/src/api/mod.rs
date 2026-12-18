@@ -9,6 +9,7 @@ pub mod helper;
 pub mod kernel32;
 pub mod misc;
 pub mod user32;
+pub mod wide;
 pub mod winmm;
 
 use std::collections::HashMap;
@@ -112,6 +113,19 @@ impl Registry {
     pub fn has(&self, dll: &str) -> bool {
         self.map.keys().any(|(d, _)| d == dll)
     }
+    pub fn contains(&self, dll: &str, name: &str) -> bool {
+        self.map.contains_key(&(dll.to_string(), name.to_string()))
+    }
+    /// Register "name" as the same implementation as the already registered "existing".
+    pub fn alias(&mut self, dll: &str, name: &str, existing: &str) {
+        let def = *self.map.get(&(dll.to_string(), existing.to_string())).unwrap_or_else(|| panic!("alias: {dll}!{existing} not registered"));
+        self.map.insert((dll.to_string(), name.to_string()), def);
+    }
+    /// Register "name" with "f", taking argument count and convention from "existing".
+    pub fn like(&mut self, dll: &str, name: &str, existing: &str, f: SyncFn) {
+        let def = *self.map.get(&(dll.to_string(), existing.to_string())).unwrap_or_else(|| panic!("like: {dll}!{existing} not registered"));
+        self.map.insert((dll.to_string(), name.to_string()), ApiDef { func: ApiFn::Sync(f), ..def });
+    }
 }
 
 fn registry() -> &'static Registry {
@@ -126,6 +140,7 @@ fn registry() -> &'static Registry {
         misc::register(&mut r);
         crt::register(&mut r);
         compat::register(&mut r);
+        wide::register(&mut r);
         crate::gfx::register(&mut r);
         r
     })
