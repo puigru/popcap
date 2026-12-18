@@ -1,0 +1,52 @@
+// Compatibility survey: for one installer per game in web/catalog.json,
+// extract it with the Rust CLI, run the game headless for N seconds with the
+// same runtime as the browser, and record what happened.
+//   node tools/compat-survey.mjs [--seconds=25] [--only=Zuma] > reports/compat.jsonl
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+
+const opt = Object.fromEntries(process.argv.slice(2).map((a) => { const m = a.replace(/^--/, '').match(/^([^=]+)(?:=(.*))?$/); return [m[1], m[2] ?? '1']; }));
+const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const seconds = Number(opt.seconds ?? 25);
+const work = opt.work ?? '/tmp/compat';
+const installers = '/home/user/workspace/installers';
+const catalog = JSON.parse(fs.readFileSync(path.join(root, 'web/catalog.json'))).installers;
+
+// one variant per game: plain "XSetup.exe", else "-en", else the first
+const groups = new Map();
+for (const e of catalog) {
+  const base = e.installer.replace(/(Setup.*|_\d.*)\.exe$/i, '');
+  const rank = /Setup\.exe$/i.test(e.installer) ? 0 : /-en\.exe$/i.test(e.installer) ? 1 : 2;
+  const cur = groups.get(base);
+  if (!cur || rank < cur.rank) groups.set(base, { rank, e });
+}
+for (const [base, { e }] of groups) {
+  if (opt.only && !base.toLowerCase().includes(opt.only.toLowerCase())) continue;
+  const dir = path.join(work, base);
+  const out = path.join(work, base + '-frames');
+  fs.mkdirSync(out, { recursive: true });
+  if (!fs.existsSync(path.join(dir, e.game_dir, e.game_exe))) {
+    execFileSync(path.join(root, 'target/release/popcap'), ['extract', path.join(installers, e.installer), dir], { stdio: 'ignore' });
+  }
+  const t0 = Date.now();
+  const r = spawnSync('timeout', [String(seconds + 60), 'node', path.join(root, 'web/run-node.mjs'), path.join(dir, e.game_dir), e.game_exe,
+    '--seconds=' + seconds, '--out=' + out, '--frames=60', '--clicks=' + [seconds * 0.6, seconds * 0.8].map((t) => t.toFixed(0) + ',400,300').join(';')],
+    { encoding: 'utf8', maxBuffer: 64 << 20 });
+  const log = (r.stdout ?? '') + (r.stderr ?? '');
+  const frames = Number(/frames presented: (\d+)/.exec(log)?.[1] ?? 0);
+  const stop = /STOP: (.*)|EXIT: (.*)|PANIC: (.*)|trapped: (.*)/.exec(log);
+  const unimplemented = [...new Set([...log.matchAll(/unimplemented API ([\w.!:]+)/g)].map((m) => m[1]))];
+  const dumps = fs.readdirSync(out).filter((f) => f.endsWith('.bgra')).sort();
+  let distinct = 0;
+  if (dumps.length) {
+    const b = fs.readFileSync(path.join(out, dumps[dumps.length - 1]));
+    const seen = new Set();
+    for (let i = 0; i < b.length; i += 4 * 97) seen.add(b[i] | (b[i + 1] << 8) | (b[i + 2] << 16));
+    distinct = seen.size;
+  }
+  const status = stop ? 'stopped' : frames === 0 ? 'no frames' : distinct < 8 ? 'blank screen' : 'runs';
+  console.log(JSON.stringify({ game: e.game_dir, installer: e.installer, exe: e.game_exe, status, frames, colours: distinct,
+    stop: stop ? (stop[1] ?? stop[2] ?? stop[3] ?? stop[4]).slice(0, 300) : null, unimplemented, ms: Date.now() - t0,
+    lastFrame: dumps.length ? path.join(out, dumps[dumps.length - 1]) : null }));
+}

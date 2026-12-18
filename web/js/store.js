@@ -66,7 +66,7 @@ function tx(mode, fn, storeName = 'saves') {
   return db().then((d) => new Promise((resolve, reject) => {
     const t = d.transaction(storeName, mode);
     const out = fn(t.objectStore(storeName));
-    t.oncomplete = () => resolve(out?.result ?? out);
+    t.oncomplete = () => resolve(out instanceof IDBRequest ? out.result : out);
     t.onerror = () => reject(t.error);
   }));
 }

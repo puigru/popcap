@@ -38,7 +38,7 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ll)));
     const key = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
     const hit = await getTier2(key).catch(() => undefined);
-    if (hit) {
+    if (hit instanceof Uint8Array && hit.length > 8) {
       counters.cached++;
       rt.rt_tier2_done(addr, hit, 0);
       return;

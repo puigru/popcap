@@ -1,5 +1,6 @@
 // End-to-end browser test: library -> download/cache -> extract -> run -> input.
-//   node e2e.mjs [--installer=PlantsVsZombiesSetup.exe] [--out=/tmp/e2e] [--clicks=x,y,delay;...] [--seconds=N] [--fresh]
+//   node e2e.mjs [--installer=PlantsVsZombiesSetup.exe] [--out=/tmp/e2e] [--fresh] [--url=...]
+//                [--steps='wait:S;click:x,y;type:text;key:Enter;shot:name;...']   (game coordinates)
 import puppeteer from 'puppeteer-core';
 import fs from 'node:fs';
 
@@ -53,17 +54,26 @@ await new Promise((r) => setTimeout(r, Number(opt.settle ?? 15) * 1000));
 await shot('03-player');
 await canvasShot('04-canvas');
 let n = 5;
-for (const step of (opt.clicks ?? '').split(';').filter(Boolean)) {
-  const [x, y, delay] = step.split(',').map(Number);
-  const box = await (await page.$('#screen')).boundingBox();
-  const [fw, fh] = await page.evaluate(() => [window.popcap?.frameW ?? 800, window.popcap?.frameH ?? 600]);
-  await page.mouse.move(box.x + (x / fw) * box.width, box.y + (y / fh) * box.height, { steps: 5 });
-  await new Promise((r) => setTimeout(r, 200));
-  await page.mouse.down();
-  await new Promise((r) => setTimeout(r, 120));
-  await page.mouse.up();
-  await new Promise((r) => setTimeout(r, (delay || 3) * 1000));
-  await canvasShot(String(n++).padStart(2, '0') + '-after-click-' + x + '-' + y);
+const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
+for (const step of (opt.steps ?? '').split(';').filter(Boolean)) {
+  const [cmd, ...rest] = step.split(':');
+  const arg = rest.join(':');
+  console.log(stamp(), 'step', step);
+  if (cmd === 'wait') await sleep(Number(arg));
+  else if (cmd === 'click') {
+    const [x, y] = arg.split(',').map(Number);
+    const box = await (await page.$('#screen')).boundingBox();
+    const [fw, fh] = await page.evaluate(() => [window.popcap?.frameW ?? 800, window.popcap?.frameH ?? 600]);
+    await page.mouse.move(box.x + (x / fw) * box.width, box.y + (y / fh) * box.height, { steps: 8 });
+    await sleep(0.25);
+    await page.mouse.down();
+    await sleep(0.12);
+    await page.mouse.up();
+  } else if (cmd === 'type') await page.keyboard.type(arg, { delay: 80 });
+  else if (cmd === 'key') await page.keyboard.press(arg);
+  else if (cmd === 'shot') await canvasShot(String(n++).padStart(2, '0') + '-' + arg);
+  else if (cmd === 'page') await shot(String(n++).padStart(2, '0') + '-' + arg);
+  else if (cmd === 'status') console.log(stamp(), await page.evaluate(() => document.querySelector('#player-status')?.textContent));
 }
 await new Promise((r) => setTimeout(r, Number(opt.seconds ?? 0) * 1000));
 const status = await page.evaluate(() => document.querySelector('#player-status')?.textContent);
