@@ -506,7 +506,7 @@ fn g_simd_float(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
 fn g_call(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
     let mut f = a.create_label();
     let mut done = a.create_label();
-    let kind = r.below(5);
+    let kind = r.below(7);
     match kind {
         0 => {
             // stdcall with two stack arguments
@@ -526,6 +526,23 @@ fn g_call(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
             a.call(f)?;
             a.setb(dl)?;
             a.setz(bl)?;
+        }
+        5 => {
+            // the direction flag is preserved across calls (a packer wipes
+            // its loader with std; call x; x: pop edi; rep stosb)
+            a.lea(edi, dword_ptr(ebp + 0xC0))?;
+            a.mov(ecx, 1 + r.below(8) as i32)?;
+            a.std()?;
+            a.call(f)?;
+            a.cld()?;
+        }
+        6 => {
+            // ... and set by a callee for its caller
+            a.call(f)?;
+            a.lea(edi, dword_ptr(ebp + 0xC0))?;
+            a.mov(ecx, 1 + r.below(8) as i32)?;
+            a.rep().stosb()?;
+            a.cld()?;
         }
         _ => a.call(f)?,
     }
@@ -571,6 +588,14 @@ fn g_call(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
             a.neg(eax)?;
             a.set_label(&mut skip)?;
             a.lea(eax, dword_ptr(eax + ecx * 2 + 7))?;
+            a.ret()?;
+        }
+        5 => {
+            a.rep().stosb()?;
+            a.ret()?;
+        }
+        6 => {
+            a.std()?;
             a.ret()?;
         }
         _ => {

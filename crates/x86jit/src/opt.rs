@@ -19,6 +19,9 @@ pub fn flag_bit(f: Flag) -> Live {
 }
 
 const ARITH_FLAGS: Live = ALL_FLAGS_MASK & !(1 << (8 + Flag::DF as u16));
+/// The C calling convention clobbers the arithmetic flags but preserves DF:
+/// callers may "std; call" a string routine, callees may return with DF set.
+pub const CALL_LIVE: Live = ALL_REGS | (1 << (8 + Flag::DF as u16));
 
 /// (uses, defs) of state implicitly touched by an instruction.
 pub fn implicit(inst: &Inst) -> (Live, Live) {
@@ -67,12 +70,12 @@ pub fn exit_live(term: &Term, f: &Function) -> Live {
         // the callee reads the flags we leave behind
         Term::Call { target: CallTarget::Direct(t), .. } if f.flag_entry_calls.contains(t) => ALL,
         // calls and returns follow the C calling convention: flags are not preserved
-        Term::Call { .. } => ALL_REGS,
+        Term::Call { .. } => CALL_LIVE,
         Term::Return(_) => {
             if f.flag_return {
                 ALL
             } else {
-                ALL_REGS
+                CALL_LIVE
             }
         }
         Term::Exit(_) | Term::JumpInd(_) => ALL,

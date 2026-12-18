@@ -307,7 +307,8 @@ impl<'a> Emitter<'a> {
         }
     }
     fn store_regs(&mut self) {
-        let m = self.modified & opt::ALL_REGS;
+        // registers and DF: the state calls and returns hand over
+        let m = self.modified & opt::CALL_LIVE;
         self.store_state(m);
     }
     fn store_all(&mut self) {

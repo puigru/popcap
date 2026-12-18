@@ -322,7 +322,8 @@ impl<'a> Emitter<'a> {
         }
     }
     fn store_regs(&mut self) {
-        self.store_state(self.modified & opt::ALL_REGS);
+        // registers and DF: the state calls and returns hand over
+        self.store_state(self.modified & opt::CALL_LIVE);
     }
     fn store_all_mask(&self) -> Live {
         self.modified | (self.live_in[&self.f.entry] & opt::ALL_FLAGS_MASK)
