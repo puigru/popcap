@@ -111,26 +111,60 @@ impl<'a> Emitter<'a> {
         let pc = flag_local + 7;
         let tmp = pc + 1;
         let tmp64 = tmp + 6;
-        let mut locals: Vec<(u32, ValType)> = vec![(8 + 7 + 1 + 6, ValType::I32), (2, ValType::I64)];
-        let mut next = tmp64 + 2;
-        let mut local_of = HashMap::new();
+        // IR values never outlive their block: number them per block and reuse
+        // a slot as soon as its value is dead (linear scan per value type).
+        let mut slot_of: HashMap<V, (usize, u32)> = HashMap::new();
+        let mut max_slots = [0u32; 3];
         for b in f.blocks.values() {
-            for i in &b.insts {
-                if let Some(d) = i.def() {
-                    let vt = match f.ty(d) {
-                        Ty::I32 => ValType::I32,
-                        Ty::I64 => ValType::I64,
-                        Ty::F64 => ValType::F64,
-                    };
-                    match locals.last_mut() {
-                        Some((c, t)) if *t == vt => *c += 1,
-                        _ => locals.push((1, vt)),
-                    }
-                    local_of.insert(d, next);
-                    next += 1;
+            let mut last_use: HashMap<V, usize> = HashMap::new();
+            for (k, i) in b.insts.iter().enumerate() {
+                for u in i.uses() {
+                    last_use.insert(u, k);
                 }
             }
+            for u in Function::term_uses(&b.term) {
+                last_use.insert(u, b.insts.len());
+            }
+            let mut free: [Vec<u32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+            let mut used = [0u32; 3];
+            let mut expiring: HashMap<usize, Vec<(usize, u32)>> = HashMap::new();
+            for (k, i) in b.insts.iter().enumerate() {
+                // operands whose last use is this instruction can be recycled after it
+                if let Some(d) = i.def() {
+                    let t = match f.ty(d) {
+                        Ty::I32 => 0,
+                        Ty::I64 => 1,
+                        Ty::F64 => 2,
+                    };
+                    let s = free[t].pop().unwrap_or_else(|| {
+                        used[t] += 1;
+                        used[t] - 1
+                    });
+                    slot_of.insert(d, (t, s));
+                    let end = last_use.get(&d).copied().unwrap_or(k);
+                    expiring.entry(end.max(k)).or_default().push((t, s));
+                }
+                if let Some(list) = expiring.remove(&k) {
+                    for (t, s) in list {
+                        free[t].push(s);
+                    }
+                }
+            }
+            for t in 0..3 {
+                max_slots[t] = max_slots[t].max(used[t]);
+            }
         }
+        let mut locals: Vec<(u32, ValType)> = vec![(8 + 7 + 1 + 6 + max_slots[0], ValType::I32), (2 + max_slots[1], ValType::I64)];
+        if max_slots[2] > 0 {
+            locals.push((max_slots[2], ValType::F64));
+        }
+        // local index layout: [cpu][i32: regs flags pc tmps values][i64: 2 tmps, values][f64: values]
+        let i32_values = reg_local + 8 + 7 + 1 + 6;
+        let i64_start = i32_values + max_slots[0];
+        let f64_start = i64_start + 2 + max_slots[1];
+        let tmp64 = i64_start;
+        let base = [i32_values, i64_start + 2, f64_start];
+        let local_of: HashMap<V, u32> = slot_of.into_iter().map(|(v, (t, s))| (v, base[t] + s)).collect();
         Emitter {
             f,
             opts,
@@ -378,7 +412,8 @@ impl<'a> Emitter<'a> {
                 self.e(I::Call(F_LOOKUP));
                 self.e(I::CallIndirect { type_index: TY_FN, table_index: 0 });
                 self.e(I::LocalSet(self.tmp));
-                let live = self.live_in.get(ret).copied().unwrap_or(opt::ALL) & opt::ALL_REGS;
+                // the callee may have changed any register; flags only matter for asm helpers
+                let live = self.live_in.get(ret).copied().unwrap_or(opt::ALL);
                 self.load_state(live);
                 self.e(I::LocalGet(self.tmp));
                 self.e(I::I32Const(*ret as i32));
@@ -396,7 +431,12 @@ impl<'a> Emitter<'a> {
                 }
             }
             Term::Return(v) => {
-                self.store_regs();
+                if self.f.flag_return {
+                    self.store_regs();
+                    self.store_state(opt::ALL_FLAGS_MASK);
+                } else {
+                    self.store_regs();
+                }
                 self.get(*v);
                 self.e(I::Return);
             }
@@ -601,7 +641,46 @@ impl<'a> Emitter<'a> {
                 self.e(I::End);
             }
             Inst::StrOp { kind, width, rep, fs_src } => self.strop(*kind, *width, *rep, *fs_src),
+            Inst::Smc { start, end, next } => self.smc(*start, *end, *next),
         }
+    }
+
+    /// After a store in SMC-checked code: if the page holds translated code,
+    /// let the runtime drop those translations and continue at "next".
+    fn smc(&mut self, start: V, end: Option<V>, next: u32) {
+        let bitmap = self.opts.smc_bitmap.unwrap_or(0);
+        match end {
+            None => {
+                self.get(start);
+                self.e(I::I32Const(12));
+                self.e(I::I32ShrU);
+                self.e(I::I32Load8U(mem(bitmap as u64, 0)));
+                self.e(I::If(BlockType::Empty));
+                self.e(I::LocalGet(CPU));
+                self.e(I::I32Const(abi::helper::SMC));
+                self.get(start);
+                self.e(I::I32Const(0));
+                self.e(I::Call(F_HELPER));
+            }
+            Some(e) => {
+                self.e(I::LocalGet(CPU));
+                self.e(I::I32Const(abi::helper::SMC));
+                self.get(start);
+                self.get(e);
+                self.e(I::Call(F_HELPER));
+                self.e(I::If(BlockType::Empty));
+                self.e(I::I32Const(1));
+            }
+        }
+        // hit (helper returned 1): leave the function and continue at the next instruction
+        self.e(I::If(BlockType::Empty));
+        self.store_state(opt::ALL);
+        self.e(I::LocalGet(CPU));
+        self.e(I::I32Const(next as i32));
+        self.e(I::Call(F_LOOKUP));
+        self.e(I::ReturnCallIndirect { type_index: TY_FN, table_index: 0 });
+        self.e(I::End);
+        self.e(I::End);
     }
 
     fn mem_load_w(&mut self, w: u8, ma: MemArg) {

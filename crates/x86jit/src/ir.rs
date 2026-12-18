@@ -191,6 +191,10 @@ pub enum Inst {
     /// x86 string instruction.  Implicitly reads/writes ESI, EDI, ECX, EAX and
     /// DF; Scas/Cmps also define the arithmetic flags.
     StrOp { kind: StrKind, width: u8, rep: Rep, fs_src: bool },
+    /// Self-modifying code check after a guest store to [start, end) (end None:
+    /// single store at start).  If the page holds translated code, the runtime
+    /// discards those translations and execution continues at "next".
+    Smc { start: V, end: Option<V>, next: u32 },
 }
 
 impl Inst {
@@ -200,7 +204,7 @@ impl Inst {
             I32(d, _) | I64(d, _) | F64(d, _) | GetReg(d, _) | GetFlag(d, _) | Bin(d, ..) | Bin64(d, ..) | Un(d, ..)
             | Cvt(d, ..) | FBin(d, ..) | FUn(d, ..) | FCmp(d, ..) | Select(d, ..) | Load(d, ..) => Some(*d),
             Helper(d, ..) => *d,
-            SetReg(..) | SetFlag(..) | Store(..) | Guard(..) | StrOp { .. } => None,
+            SetReg(..) | SetFlag(..) | Store(..) | Guard(..) | StrOp { .. } | Smc { .. } => None,
         }
     }
 
@@ -216,6 +220,11 @@ impl Inst {
             Helper(_, _, a, b) => vec![*a, *b],
             Guard(c, ..) => vec![*c],
             StrOp { .. } => vec![],
+            Smc { start, end, .. } => {
+                let mut v = vec![*start];
+                v.extend(end);
+                v
+            }
         }
     }
 
@@ -223,7 +232,7 @@ impl Inst {
     pub fn has_side_effect(&self) -> bool {
         use Inst::*;
         match self {
-            SetReg(..) | SetFlag(..) | Store(..) | Helper(..) | Guard(..) | StrOp { .. } => true,
+            SetReg(..) | SetFlag(..) | Store(..) | Helper(..) | Guard(..) | StrOp { .. } | Smc { .. } => true,
             // A guest load may fault on real hardware; dropping an unused one is fine.
             Bin(_, op, ..) | Bin64(_, op, ..) => op.may_trap(),
             _ => false,
@@ -256,6 +265,8 @@ pub enum Term {
 #[derive(Clone, Debug)]
 pub struct Block {
     pub addr: u32,
+    /// address after the last guest instruction
+    pub end: u32,
     pub insts: Vec<Inst>,
     pub term: Term,
     /// Number of guest instructions (for budgets and statistics).
@@ -270,6 +281,8 @@ pub struct Function {
     pub blocks: BTreeMap<u32, Block>,
     pub next_value: u32,
     pub types: Vec<Ty>,
+    /// the function returns results in the flags (its callers read them)
+    pub flag_return: bool,
 }
 
 impl Function {

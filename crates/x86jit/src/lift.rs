@@ -68,11 +68,13 @@ pub struct Builder {
     /// cached x87 TOP value (i32) for this block
     top: Option<V>,
     ins_addr: u32,
+    /// an operand used a register the lifter does not model (MMX/SSE/...)
+    bad_register: Option<Register>,
 }
 
 impl Builder {
     fn new(types: Vec<Ty>) -> Self {
-        Builder { types, insts: Vec::new(), regs: [None; 8], flags: [None; 7], last: LastFlags::Unknown, top: None, ins_addr: 0 }
+        Builder { types, insts: Vec::new(), regs: [None; 8], flags: [None; 7], last: LastFlags::Unknown, top: None, ins_addr: 0, bad_register: None }
     }
     fn val(&mut self, ty: Ty) -> V {
         let v = V(self.types.len() as u32);
@@ -184,7 +186,20 @@ impl Builder {
         self.regs = [None; 8];
     }
     fn read_gpr(&mut self, r: Register) -> V {
-        let (idx, part) = gpr(r).unwrap_or_else(|| panic!("register {r:?}"));
+        if r.is_segment_register() {
+            // flat Win32 selectors
+            let sel = match r {
+                Register::CS => 0x1B,
+                Register::FS => 0x3B,
+                Register::GS => 0,
+                _ => 0x23,
+            };
+            return self.c(sel);
+        }
+        let Some((idx, part)) = gpr(r) else {
+            self.bad_register = Some(r);
+            return self.c(0);
+        };
         let full = self.reg(idx);
         match part {
             Part::R32 => full,
@@ -197,7 +212,13 @@ impl Builder {
         }
     }
     fn write_gpr(&mut self, r: Register, v: V) {
-        let (idx, part) = gpr(r).unwrap_or_else(|| panic!("register {r:?}"));
+        if r.is_segment_register() {
+            return; // segment loads are ignored (flat model)
+        }
+        let Some((idx, part)) = gpr(r) else {
+            self.bad_register = Some(r);
+            return;
+        };
         let new = match part {
             Part::R32 => v,
             Part::R16 | Part::L8 => {
@@ -504,6 +525,19 @@ impl Builder {
         self.gstore(32, nsp, v);
         self.set_reg(ESP, nsp);
     }
+    fn push16(&mut self, v: V) {
+        let sp = self.reg(ESP);
+        let nsp = self.bini(BinOp::Sub, sp, 2);
+        self.gstore(16, nsp, v);
+        self.set_reg(ESP, nsp);
+    }
+    fn pop16(&mut self) -> V {
+        let sp = self.reg(ESP);
+        let v = self.gload(16, sp);
+        let nsp = self.bini(BinOp::Add, sp, 2);
+        self.set_reg(ESP, nsp);
+        v
+    }
     fn pop(&mut self) -> V {
         let sp = self.reg(ESP);
         let v = self.gload(32, sp);
@@ -611,18 +645,43 @@ impl Builder {
 }
 
 /// Lift a discovered function to IR.
-pub fn lift_function(cfg: &FunctionCfg) -> Result<Function, String> {
-    let mut f = Function { entry: cfg.entry, blocks: BTreeMap::new(), next_value: 0, types: Vec::new() };
+pub fn lift_function(cfg: &FunctionCfg, smc: bool) -> Result<Function, String> {
+    let mut f = Function { entry: cfg.entry, blocks: BTreeMap::new(), next_value: 0, types: Vec::new(), flag_return: false };
     let leaders: Vec<u32> = cfg.leaders.iter().copied().filter(|l| cfg.insns.contains_key(l)).collect();
     for &start in &leaders {
         let mut b = Builder::new(std::mem::take(&mut f.types));
         let mut addr = start;
         let mut count = 0;
+        let mut end = start;
         let term = loop {
             let ins = cfg.insns[&addr];
             count += 1;
+            end = ins.next_ip32();
             b.ins_addr = addr;
-            if let Some(t) = lift_insn(&mut b, &ins, cfg) {
+            let mark = b.insts.len();
+            let edi_before = if smc && is_string_store(&ins) { Some(b.reg(EDI)) } else { None };
+            let t = lift_insn(&mut b, &ins, cfg);
+            if b.bad_register.take().is_some() {
+                // drop the partial lifting of this instruction and stop here
+                b.insts.truncate(mark);
+                break unimplemented(&mut b, ins.ip32());
+            }
+            if smc {
+                let next = ins.next_ip32();
+                if let Some(start) = edi_before {
+                    let after = b.reg(EDI);
+                    b.insts.push(Inst::Smc { start, end: Some(after), next });
+                } else {
+                    let store = b.insts[mark..].iter().find_map(|i| match i {
+                        Inst::Store(_, Space::Guest, a, _, _) => Some(*a),
+                        _ => None,
+                    });
+                    if let Some(a) = store {
+                        b.insts.push(Inst::Smc { start: a, end: None, next });
+                    }
+                }
+            }
+            if let Some(t) = t {
                 break t;
             }
             let next = ins.next_ip32();
@@ -634,7 +693,7 @@ pub fn lift_function(cfg: &FunctionCfg) -> Result<Function, String> {
         let term = fix_targets(term, cfg);
         let back_edge = Function::successors(&term).iter().any(|&t| t <= start);
         f.types = std::mem::take(&mut b.types);
-        f.blocks.insert(start, Block { addr: start, insts: b.insts, term, guest_insns: count, back_edge });
+        f.blocks.insert(start, Block { addr: start, end, insts: b.insts, term, guest_insns: count, back_edge });
     }
     f.next_value = f.types.len() as u32;
     Ok(f)
@@ -651,6 +710,11 @@ fn fix_targets(term: Term, cfg: &FunctionCfg) -> Term {
         }
         other => other,
     }
+}
+
+fn is_string_store(ins: &Instruction) -> bool {
+    matches!(ins.mnemonic(), M::Movsb | M::Movsw | M::Movsd | M::Stosb | M::Stosw | M::Stosd)
+        && !(ins.op_count() > 0 && ins.op0_kind() == OpKind::Register && ins.op0_register().is_xmm())
 }
 
 fn op_width(ins: &Instruction, i: u32) -> u32 {
@@ -728,12 +792,6 @@ fn lift_insn(b: &mut Builder, ins: &Instruction, cfg: &FunctionCfg) -> Option<Te
             }
         }
         M::Mov => {
-            if ins.op0_kind() == OpKind::Register && !gpr(ins.op0_register()).is_some() {
-                return Some(unimplemented(b, ins.ip32()));
-            }
-            if ins.op1_kind() == OpKind::Register && gpr(ins.op1_register()).is_none() {
-                return Some(unimplemented(b, ins.ip32()));
-            }
             let v = o.read(b, 1, w0);
             o.write(b, 0, w0, v);
         }
@@ -788,40 +846,59 @@ fn lift_insn(b: &mut Builder, ins: &Instruction, cfg: &FunctionCfg) -> Option<Te
         M::Push => {
             let v = if matches!(ins.op0_kind(), OpKind::Immediate8to32 | OpKind::Immediate32 | OpKind::Immediate8) {
                 b.c(ins.immediate(0) as u32)
+            } else if matches!(ins.op0_kind(), OpKind::Immediate8to16 | OpKind::Immediate16) {
+                b.c(ins.immediate(0) as u32 & 0xFFFF)
             } else {
-                o.read(b, 0, 32)
+                o.read(b, 0, w0)
             };
-            if w0 == 16 && ins.op0_kind() != OpKind::Immediate8to32 {
-                return Some(unimplemented(b, ins.ip32()));
+            // push sreg pushes 4 bytes; an operand-size prefix makes it 2
+            let size16 = ins.stack_pointer_increment() == -2;
+            if size16 {
+                b.push16(v);
+            } else {
+                b.push(v);
             }
-            b.push(v);
         }
         M::Pop => {
-            let v = b.pop();
+            let size16 = ins.stack_pointer_increment() == 2;
+            let v = if size16 { b.pop16() } else { b.pop() };
             // memory destination addresses are computed after the increment
-            o.write(b, 0, 32, v);
+            o.write(b, 0, if size16 { 16 } else { 32 }, v);
         }
-        M::Pushad => {
+        M::Pushad | M::Pusha => {
+            let w16 = m == M::Pusha;
             let sp = b.reg(ESP);
-            for r in [EAX, ECX, EDX, EBX] {
-                let v = b.reg(r);
-                b.push(v);
-            }
-            b.push(sp);
-            for r in [EBP, ESI, EDI] {
-                let v = b.reg(r);
-                b.push(v);
+            for r in [EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI] {
+                let v = if r == ESP { sp } else { b.reg(r) };
+                if w16 {
+                    b.push16(v);
+                } else {
+                    b.push(v);
+                }
             }
         }
-        M::Popad => {
+        M::Popad | M::Popa => {
+            let w16 = m == M::Popa;
             for r in [EDI, ESI, EBP] {
-                let v = b.pop();
-                b.set_reg(r, v);
+                if w16 {
+                    let v = b.pop16();
+                    let reg = [Register::DI, Register::SI, Register::BP][(7 - r) as usize];
+                    b.write_gpr(reg, v);
+                } else {
+                    let v = b.pop();
+                    b.set_reg(r, v);
+                }
             }
-            let _ = b.pop();
+            let _ = if w16 { b.pop16() } else { b.pop() };
             for r in [EBX, EDX, ECX, EAX] {
-                let v = b.pop();
-                b.set_reg(r, v);
+                if w16 {
+                    let v = b.pop16();
+                    let reg = [Register::AX, Register::CX, Register::DX, Register::BX][r as usize];
+                    b.write_gpr(reg, v);
+                } else {
+                    let v = b.pop();
+                    b.set_reg(r, v);
+                }
             }
         }
         M::Pushfd | M::Pushf => {
@@ -831,10 +908,14 @@ fn lift_insn(b: &mut Builder, ins: &Instruction, cfg: &FunctionCfg) -> Option<Te
                 let s = b.bini(Shl, v, f.bit());
                 acc = b.bin(Or, acc, s);
             }
-            b.push(acc);
+            if m == M::Pushf {
+                b.push16(acc);
+            } else {
+                b.push(acc);
+            }
         }
         M::Popfd | M::Popf => {
-            let v = b.pop();
+            let v = if m == M::Popf { b.pop16() } else { b.pop() };
             for f in ALL_FLAGS {
                 let s = b.bini(ShrU, v, f.bit());
                 let x = b.bini(And, s, 1);

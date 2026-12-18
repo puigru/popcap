@@ -198,6 +198,10 @@ pub fn helper(cpu: u32, id: i32, a: u32, b: u32) -> u32 {
             e.trace_ring.push((a, regs));
             0
         }),
+        h::SMC => with(|e| {
+            let end = if b == 0 { a + 4 } else { b };
+            e.smc_write(a, end) as u32
+        }),
         other => with(|e| {
             e.stop(format!("unknown helper {other}"));
             abi::PROCESS_EXIT

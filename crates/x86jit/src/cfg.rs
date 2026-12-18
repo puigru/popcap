@@ -18,6 +18,12 @@ pub trait CodeSource {
         let mut b = [0u8; 1];
         (self.read(addr, &mut b) == 1).then(|| b[0])
     }
+    /// Code region (e.g. PE section) of an address.  A translation unit never
+    /// crosses regions, so code unpacked into another section at run time is
+    /// translated only when it is first executed.
+    fn region(&self, _addr: u32) -> u32 {
+        0
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -106,7 +112,8 @@ pub fn discover(src: &dyn CodeSource, entry: u32, max_insns: usize) -> Result<Fu
     };
     let mut work = vec![entry];
     cfg.leaders.insert(entry);
-    let budget = max_insns * 8;
+    let budget = max_insns;
+    let home = src.region(entry);
 
     while let Some(start) = work.pop() {
         if cfg.insns.contains_key(&start) {
@@ -134,7 +141,7 @@ pub fn discover(src: &dyn CodeSource, entry: u32, max_insns: usize) -> Result<Fu
             cfg.insns.insert(addr, ins);
             run.push(ins);
             let add_target = |t: u32, cfg: &mut FunctionCfg, work: &mut Vec<u32>| {
-                if src.is_code(t) {
+                if src.is_code(t) && src.region(t) == home {
                     cfg.leaders.insert(t);
                     work.push(t);
                 } else {

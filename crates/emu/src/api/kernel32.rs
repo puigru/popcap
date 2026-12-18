@@ -220,6 +220,19 @@ pub fn register(r: &mut Registry) {
         Ret::V(1)
     });
     r.sync(K, "GetCurrentProcess", 0, |_, _| Ret::V(CURRENT_PROCESS));
+    r.sync(K, "GetVersion", 0, |_, _| Ret::V(0x0A28_0105));
+    r.sync(K, "DeviceIoControl", 8, |_, _| Ret::V(0));
+    r.sync(K, "QueueUserAPC", 3, |e, a| {
+        let tid = handle_tid(e, a.get(1));
+        match e.threads.get_mut(&tid) {
+            Some(t) => {
+                t.apcs.push_back((a.get(0), a.get(2)));
+                Ret::V(1)
+            }
+            None => Ret::V(0),
+        }
+    });
+    r.asynch(K, "WaitForSingleObjectEx", 3, |a| boxed(alertable_wait(Some(a.get(0)), a.get(1), a.get(2) != 0)));
     r.sync(K, "GetCurrentProcessId", 0, |_, _| Ret::V(0x10));
     r.sync(K, "GetCurrentThread", 0, |_, _| Ret::V(CURRENT_THREAD));
     r.sync(K, "GetCurrentThreadId", 0, |e, _| Ret::V(e.current));
@@ -335,6 +348,12 @@ pub fn register(r: &mut Registry) {
             let old = e.vm.region_of(a.get(0)).map(|r| r.2).unwrap_or(0x40);
             e.g.w32(a.get(3), old);
         }
+        // packers call VirtualProtect after writing code: drop stale translations
+        e.invalidate_code(a.get(0), a.get(0).wrapping_add(a.get(1)));
+        Ret::V(1)
+    });
+    r.sync(K, "FlushInstructionCache", 3, |e, a| {
+        e.invalidate_code(a.get(1), a.get(1).wrapping_add(a.get(2)));
         Ret::V(1)
     });
     r.sync(K, "VirtualQuery", 3, |e, a| {
@@ -494,7 +513,7 @@ pub fn register(r: &mut Registry) {
         wait_objects(e, &hs, a.get(2) != 0, a.get(3))
     });
     r.sync(K, "Sleep", 1, |e, a| sleep(e, a.get(0)));
-    r.sync(K, "SleepEx", 2, |e, a| sleep(e, a.get(0)));
+    r.asynch(K, "SleepEx", 2, |a| boxed(alertable_wait(None, a.get(0), a.get(1) != 0)));
     r.sync(K, "CloseHandle", 1, |e, a| {
         let h = a.get(0);
         if let Some(Object::File(f)) = e.objects.map.get(&h) {
@@ -810,8 +829,23 @@ pub fn register(r: &mut Registry) {
                 return Ret::V(h);
             }
         }
-        let size = a.get(4).max(0x1000);
-        let view = e.vm.reserve(0, size, 4).unwrap_or(0);
+        // file-backed mappings get the file's contents (read-only use is all games need)
+        let file_key = match e.objects.map.get(&a.get(0)) {
+            Some(Object::File(f)) => Some(f.key.clone()),
+            _ => None,
+        };
+        let file_len = file_key.as_ref().and_then(|k| e.vfs.data(k)).map_or(0, |d| d.len() as u32);
+        let size = if a.get(4) != 0 { a.get(4) } else { file_len }.max(0x1000);
+        let Some(view) = e.vm.reserve(0, size, 4) else {
+            set_last_error(e, 8);
+            return Ret::V(0);
+        };
+        e.g.fill(view, size.div_ceil(0x1000) * 0x1000, 0);
+        if let Some(k) = &file_key {
+            let data = e.vfs.data(k).cloned().unwrap_or_default();
+            let n = data.len().min(size as usize);
+            e.g.write(view, &data[..n]);
+        }
         let h = e.objects.add(Object::Mapping { file: (a.get(0) != INVALID_HANDLE).then_some(a.get(0)), size, view });
         if !name.is_empty() {
             e.named.insert(name, h);
@@ -830,7 +864,7 @@ pub fn register(r: &mut Registry) {
         }
     });
     r.sync(K, "MapViewOfFile", 5, |e, a| match e.objects.get(a.get(0)) {
-        Some(Object::Mapping { view, .. }) => Ret::V(*view),
+        Some(Object::Mapping { view, .. }) => Ret::V(*view + a.get(3)),
         _ => Ret::V(0),
     });
     r.sync(K, "UnmapViewOfFile", 1, |_, _| Ret::V(1));
@@ -1293,6 +1327,31 @@ fn wait_objects(e: &mut Emu, hs: &[u32], all: bool, ms: u32) -> Ret {
     Ret::Block(Wait::Objects(dl))
 }
 
+/// SleepEx / WaitForSingleObjectEx: alertable waits run queued APCs.
+async fn alertable_wait(handle: Option<u32>, ms: u32, alertable: bool) -> Ret {
+    let start = with(|e| now(e));
+    loop {
+        if alertable {
+            let apcs: Vec<(u32, u32)> = with(|e| e.thread().apcs.drain(..).collect());
+            if !apcs.is_empty() {
+                for (f, data) in apcs {
+                    call_guest(f, vec![data]).await;
+                }
+                return Ret::V(0xC0); // WAIT_IO_COMPLETION
+            }
+        }
+        let (signalled, t) = with(|e| (handle.is_some_and(|h| try_acquire(e, h, true)), now(e)));
+        if signalled {
+            return Ret::V(0);
+        }
+        if ms != 0xFFFF_FFFF && t - start >= ms as f64 {
+            return Ret::V(if handle.is_some() { WAIT_TIMEOUT } else { 0 });
+        }
+        let wake = if ms == 0xFFFF_FFFF { None } else { Some(start + ms as f64) };
+        crate::api::block(if handle.is_some() { Wait::Objects(wake) } else { Wait::Until(wake.unwrap_or(t + 10.0)) }).await;
+    }
+}
+
 fn sleep(e: &mut Emu, ms: u32) -> Ret {
     if ms == 0 {
         // yield once: the retry after resuming completes
@@ -1383,12 +1442,29 @@ fn get_module_handle(e: &mut Emu, name: String, ptr: u32) -> Ret {
     }
 }
 
+/// Debug ("dumpimage" in the trace list): save the images of loaded DLLs once.
+pub fn dump_dll_images(e: &mut Emu) {
+    if !e.trace_api.contains("dumpimage") || e.string_cache.contains_key("dumped") {
+        return;
+    }
+    let mods: Vec<(u32, u32)> = e.modules.iter().filter(|m| !m.emulated && m.is_dll).map(|m| (m.base, m.size)).collect();
+    if mods.is_empty() {
+        return;
+    }
+    e.string_cache.insert("dumped".into(), 0);
+    for (base, size) in mods {
+        let img = e.g.slice(base, size as usize).to_vec();
+        e.host.persist(&format!("image-{base:x}.bin"), &img);
+    }
+}
+
 fn module_path(e: &Emu, h: u32) -> String {
     let base = if h == 0 { e.image_base } else { h };
     e.modules.iter().find(|m| m.base == base).map(|m| m.path.clone()).unwrap_or_default()
 }
 
 fn get_proc_address(e: &mut Emu, h: u32, name_ptr: u32) -> u32 {
+    dump_dll_images(e);
     let Some(m) = e.modules.iter().find(|m| m.base == h).cloned() else { return 0 };
     let name = if name_ptr < 0x10000 { format!("#{name_ptr}") } else { e.g.cstr(name_ptr) };
     if m.emulated {

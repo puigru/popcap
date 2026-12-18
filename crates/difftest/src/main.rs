@@ -279,10 +279,13 @@ fn g_flags(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
     }
 }
 fn g_stack(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
-    match r.below(4) {
+    match r.below(7) {
         0 => { a.pushad()?; a.xor(eax, eax)?; a.popad() }
         1 => { a.push(m32(r))?; a.pop(m32(r)) }
         2 => { a.push(ebp)?; a.mov(ebp, esp)?; a.sub(esp, 16)?; a.mov(dword_ptr(ebp - 8), r.pick(&R32))?; a.leave() }
+        3 => { a.pushf()?; a.push(r.pick(&R16))?; a.pop(r.pick(&R16))?; a.popf() }
+        4 => { a.pusha()?; a.xor(ecx, ecx)?; a.popa() }
+        5 => { a.push(word_ptr(ebp + 0x20))?; a.mov(eax, dword_ptr(esp))?; a.pop(word_ptr(ebp + 0x30)) }
         _ => { a.push(r.val() as i32)?; a.pop(r.pick(&R32)) }
     }
 }

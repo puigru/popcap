@@ -2,6 +2,7 @@
 //! runs API implementations (synchronous or async continuations).
 
 pub mod advapi32;
+pub mod crt;
 pub mod gdi32;
 pub mod helper;
 pub mod kernel32;
@@ -24,6 +25,8 @@ use crate::thread::{ApiFuture, Pending, Request, Wait};
 pub enum Ret {
     V(u32),
     V64(u64),
+    /// floating point result in ST0 (cdecl/x87 convention)
+    F64(f64),
     /// suspend and call the API again later (synchronous handlers only)
     Block(Wait),
     /// leave the thread (THREAD_EXIT) or the process (PROCESS_EXIT)
@@ -102,6 +105,9 @@ impl Registry {
     pub fn asynch(&mut self, dll: &str, name: &str, nargs: u32, f: AsyncFn) {
         self.map.insert((dll.to_string(), name.to_string()), ApiDef { nargs, conv: Conv::Stdcall, func: ApiFn::Async(f) });
     }
+    pub fn async_cdecl(&mut self, dll: &str, name: &str, f: AsyncFn) {
+        self.map.insert((dll.to_string(), name.to_string()), ApiDef { nargs: 8, conv: Conv::Cdecl, func: ApiFn::Async(f) });
+    }
     pub fn has(&self, dll: &str) -> bool {
         self.map.keys().any(|(d, _)| d == dll)
     }
@@ -117,6 +123,7 @@ fn registry() -> &'static Registry {
         advapi32::register(&mut r);
         winmm::register(&mut r);
         misc::register(&mut r);
+        crt::register(&mut r);
         crate::gfx::register(&mut r);
         r
     })
@@ -134,6 +141,14 @@ pub fn lookup_api(dll: &str, name: &str) -> Option<ApiDef> {
 /// DLLs emulated by the runtime (LoadLibrary succeeds without a file).
 pub fn is_emulated_dll(dll: &str) -> bool {
     registry().has(&normalise_dll(dll))
+}
+
+/// Names of every function implemented for an emulated DLL (sorted).
+pub fn exports_of(dll: &str) -> Vec<String> {
+    let d = normalise_dll(dll);
+    let mut v: Vec<String> = registry().map.keys().filter(|(k, _)| *k == d).map(|(_, n)| n.clone()).collect();
+    v.sort();
+    v
 }
 
 // ---------------------------------------------------------------------------
@@ -255,6 +270,7 @@ fn finish(e: &mut Emu, cpu: u32, def: &ApiDef, ret: Ret) -> u32 {
             e.set_cpu_reg(cpu, 0, v as u32);
             e.set_cpu_reg(cpu, 2, (v >> 32) as u32);
         }
+        Ret::F64(v) => crt::fpu_push(e, v),
         Ret::Stop(code) => return code,
         Ret::Block(_) => unreachable!(),
     }

@@ -8,7 +8,7 @@ const [dir, exe] = process.argv.slice(2);
 const opt = Object.fromEntries(process.argv.slice(4).map(a => a.replace(/^--/, '').split('=')));
 const seconds = Number(opt.seconds ?? 20);
 
-await init({ module_or_path: fs.readFileSync(new URL('./pkg/popcap_web_bg.wasm', import.meta.url)) });
+const wasm = await init({ module_or_path: fs.readFileSync(new URL('./pkg/popcap_web_bg.wasm', import.meta.url)) });
 const suspenders = {
   wait: new WebAssembly.Suspending(rt.rt_wait),
   yield_: new WebAssembly.Suspending(rt.rt_yield),
@@ -22,13 +22,15 @@ rt.rt_init(suspenders, {
   present: (w, h, ptr, pitch) => {
     frames++;
     if (opt.frames && frames % Number(opt.frames) === 0) {
-      const mem = new Uint8Array(rt.__wasm.memory.buffer, ptr, pitch * h);
+      try {
+      const mem = new Uint8Array(wasm.memory.buffer, ptr, pitch * h);
       fs.writeFileSync(path.join(outDir, 'frame-' + String(frames).padStart(5, '0') + '.bgra'), mem);
       fs.writeFileSync(path.join(outDir, 'frame.meta'), JSON.stringify({ w, h, pitch }));
+      } catch (e) { console.log('frame dump failed', e); }
     }
   },
   persist: (p, data) => { fs.writeFileSync(path.join(outDir, 'saved-' + p.replace(/[\\/:]/g, '_')), data); },
-  exit: (why) => { console.log('EXIT:', why); finish(); },
+  exit: (why) => { console.log('EXIT:', why.split(String.fromCharCode(10))[0]); finish(); },
 });
 rt.rt_new_process(path.basename(dir));
 let count = 0;

@@ -74,6 +74,12 @@ pub struct Emu {
     pub rand_state: u32,
     pub trace_ring: Vec<(u32, Vec<u32>)>,
     pub trace_blocks: bool,
+    /// functions whose callers read the flags they return (hand-written asm)
+    pub flag_return: HashSet<u32>,
+    /// one byte per guest page: 1 if a translation covers code on it
+    pub code_pages: Vec<u8>,
+    /// translated code ranges per function entry
+    pub fn_ranges: HashMap<u32, Vec<(u32, u32)>>,
     misc_cursor: u32,
 }
 
@@ -136,6 +142,9 @@ impl Emu {
             rand_state: 1,
             trace_ring: Vec::new(),
             trace_blocks: false,
+            flag_return: HashSet::new(),
+            code_pages: vec![0u8; (GUEST_SIZE / 0x1000) as usize],
+            fn_ranges: HashMap::new(),
             misc_cursor: MISC_BASE,
         };
         // int3 everywhere in the thunk area so stray execution is visible
@@ -171,7 +180,26 @@ impl Emu {
 
     /// Address of the thunk for dll!name (created on first use).
     pub fn thunk_for(&mut self, dll: &str, name: &str) -> u32 {
-        let key = (api::normalise_dll(dll), name.to_string());
+        let dllu = api::normalise_dll(dll);
+        // data imports: point at real variables
+        if dllu == "MSVCRT.DLL" && name == "_adjust_fdiv" {
+            if let Some(&p) = self.string_cache.get("_adjust_fdiv") {
+                return p;
+            }
+            let p = self.alloc(4);
+            self.string_cache.insert("_adjust_fdiv".into(), p);
+            return p;
+        }
+        let name = match (dllu.as_str(), name) {
+            ("OLEAUT32.DLL", "#2") => "SysAllocString",
+            ("OLEAUT32.DLL", "#4") => "SysAllocStringLen",
+            ("OLEAUT32.DLL", "#6") => "SysFreeString",
+            ("OLEAUT32.DLL", "#7") => "SysStringLen",
+            ("OLEAUT32.DLL", "#8") => "VariantInit",
+            ("OLEAUT32.DLL", "#9") => "VariantClear",
+            _ => name,
+        };
+        let key = (dllu, name.to_string());
         if let Some(&id) = self.thunk_by_name.get(&key) {
             return Self::thunk_addr(id);
         }
@@ -274,10 +302,33 @@ impl Emu {
     fn compile(&mut self, addr: u32) -> Result<u32, String> {
         let t0 = self.host.now_ms();
         let src = GuestCode { emu: self };
-        let opts = x86jit::Options { guest_base: self.g.host_offset(), max_blocks: 4096, trace_blocks: self.trace_blocks };
+        let opts = x86jit::Options {
+            guest_base: self.g.host_offset(),
+            max_blocks: 6000,
+            trace_blocks: self.trace_blocks,
+            flag_return: self.flag_return.contains(&addr),
+            smc_bitmap: self.writable_code(addr).then(|| self.code_pages.as_ptr() as usize as u32),
+        };
         let (wasm, f) = x86jit::compile_wasm(&src, addr, &opts)?;
         let idx = self.host.install_function(&wasm)?;
         self.code.insert(addr, idx);
+        let ranges: Vec<(u32, u32)> = f.blocks.values().map(|b| (b.addr, b.end)).collect();
+        for &(s, e) in &ranges {
+            for p in (s >> 12)..=((e.max(s + 1) - 1) >> 12) {
+                if let Some(x) = self.code_pages.get_mut(p as usize) {
+                    *x = 1;
+                }
+            }
+        }
+        self.fn_ranges.insert(addr, ranges);
+        for t in x86jit::opt::flag_return_targets(&f) {
+            if self.flag_return.insert(t) {
+                // already translated without storing flags at "ret": translate again
+                if self.code.remove(&t).is_some() {
+                    self.log(&format!("{t:#x} returns flags to its callers: recompiling"));
+                }
+            }
+        }
         self.stats.functions += 1;
         self.stats.guest_insns += f.guest_insns() as u64;
         self.stats.wasm_bytes += wasm.len() as u64;
@@ -288,6 +339,46 @@ impl Emu {
     pub fn is_executable(&self, addr: u32) -> bool {
         self.modules.iter().any(|m| addr >= m.base && addr < m.base + m.size && m.is_code(addr))
             || self.vm.region_of(addr).is_some_and(|(_, _, p)| p & 0xF0 != 0)
+    }
+
+    /// Code in writable memory (packer stubs, RWX sections, VirtualAlloc'd code)
+    /// is compiled with self-modifying-code checks.
+    pub fn writable_code(&self, addr: u32) -> bool {
+        for m in &self.modules {
+            if !m.emulated && addr >= m.base && addr < m.base + m.size {
+                let rva = addr - m.base;
+                return m.sections.iter().any(|s| rva >= s.va && rva < s.va + s.size.max(1) && s.flags & 0x8000_0000 != 0);
+            }
+        }
+        true
+    }
+
+    /// A store hit a page with translated code: drop translations overlapping
+    /// [start, end).  Returns whether anything was dropped.
+    pub fn smc_write(&mut self, start: u32, end: u32) -> bool {
+        let (lo, hi) = (start.min(end), start.max(end).max(start.min(end) + 1));
+        if !(lo >> 12..=(hi - 1) >> 12).any(|p| self.code_pages.get(p as usize).copied() == Some(1)) {
+            return false;
+        }
+        let hit: Vec<u32> = self
+            .fn_ranges
+            .iter()
+            .filter(|(_, rs)| rs.iter().any(|&(s, e)| s < hi && lo < e))
+            .map(|(&a, _)| a)
+            .collect();
+        for a in &hit {
+            self.fn_ranges.remove(a);
+            self.code.remove(a);
+        }
+        // recompute the touched pages
+        for p in lo >> 12..=(hi - 1) >> 12 {
+            let (ps, pe) = (p << 12, (p << 12) + 0x1000);
+            let still = self.fn_ranges.values().any(|rs| rs.iter().any(|&(s, e)| s < pe && ps < e));
+            if let Some(x) = self.code_pages.get_mut(p as usize) {
+                *x = still as u8;
+            }
+        }
+        !hit.is_empty()
     }
 
     /// Record a fatal condition; every thread stops at its next host call.
@@ -327,6 +418,31 @@ impl x86jit::CodeSource for GuestCode<'_> {
     }
     fn is_code(&self, addr: u32) -> bool {
         addr < THUNK_BASE && self.emu.is_executable(addr)
+    }
+    fn region(&self, addr: u32) -> u32 {
+        for m in &self.emu.modules {
+            if addr >= m.base && addr < m.base + m.size {
+                for s in &m.sections {
+                    if addr - m.base >= s.va && addr - m.base < s.va + s.size.max(1) {
+                        return m.base + s.va;
+                    }
+                }
+                return m.base;
+            }
+        }
+        self.emu.vm.region_of(addr).map_or(0, |r| r.0)
+    }
+}
+
+impl Emu {
+    /// Forget translations of code in [start, end) (the code was rewritten).
+    pub fn invalidate_code(&mut self, start: u32, end: u32) {
+        let before = self.code.len();
+        self.code.retain(|&a, _| !(a >= start && a < end) || Self::thunk_id(a).is_some());
+        let n = before - self.code.len();
+        if n > 0 {
+            self.log(&format!("invalidated {n} translations in {start:#x}..{end:#x}"));
+        }
     }
 }
 

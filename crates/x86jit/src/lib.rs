@@ -34,18 +34,23 @@ pub struct Options {
     pub max_blocks: usize,
     /// Debug: call helper TRACE(block address) at the start of every block.
     pub trace_blocks: bool,
+    /// The function returns results in the flags: store them at "ret".
+    pub flag_return: bool,
+    /// Self-modifying-code checks: host address of the per-page "has translated code" bitmap.
+    pub smc_bitmap: Option<u32>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { guest_base: 0, max_blocks: 4096, trace_blocks: false }
+        Options { guest_base: 0, max_blocks: 4096, trace_blocks: false, flag_return: false, smc_bitmap: None }
     }
 }
 
 /// Lift and optimize the function starting at "entry".
 pub fn translate(src: &dyn CodeSource, entry: u32, opts: &Options) -> Result<Function, String> {
     let cfg = discover(src, entry, opts.max_blocks)?;
-    let mut f = lift::lift_function(&cfg)?;
+    let mut f = lift::lift_function(&cfg, opts.smc_bitmap.is_some())?;
+    f.flag_return = opts.flag_return;
     opt::optimize(&mut f);
     Ok(f)
 }

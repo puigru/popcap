@@ -438,6 +438,11 @@ pub fn register(r: &mut Registry) {
         Ret::V(0)
     });
     r.sync(U, "PeekMessageA", 5, |e, a| {
+        if e.thread().frame_pending {
+            // after presenting a frame, wait for the next display refresh
+            e.thread().frame_pending = false;
+            return Ret::Block(Wait::Frame);
+        }
         let remove = a.get(4) & 1 != 0;
         match next_message(e, a.get(1), a.get(2), a.get(3), remove) {
             Some(m) => {
@@ -746,6 +751,7 @@ pub fn register(r: &mut Registry) {
         Ret::V(1)
     });
     r.sync(U, "MessageBoxA", 4, |e, a| {
+        super::kernel32::dump_dll_images(e);
         let text = e.g.cstr(a.get(1));
         let cap = e.g.cstr(a.get(2));
         e.log(&format!("MessageBox [{cap}]: {text}"));

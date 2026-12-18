@@ -205,16 +205,64 @@ pub fn emulated_module(e: &mut Emu, dll: &str) -> u32 {
     }
     let n = e.modules.iter().filter(|m| m.emulated).count() as u32;
     let base = 0x3F80_0000 + n * 0x1_0000;
+    // A minimal PE image whose export directory points at the API thunks, for
+    // code that walks export tables itself (packers, protection code).
+    let names = crate::api::exports_of(dll);
+    let mut exports = HashMap::new();
+    for name in &names {
+        let t = e.thunk_for(dll, name);
+        exports.insert(name.clone(), t);
+    }
+    let img = 0x1_0000u32;
+    e.g.fill(base, img, 0);
     e.g.w16(base, 0x5A4D);
+    e.g.w32(base + 0x3C, 0x80);
+    let nt = base + 0x80;
+    e.g.w32(nt, 0x4550);
+    e.g.w16(nt + 4, 0x14C);
+    e.g.w16(nt + 20, 0xE0);
+    e.g.w16(nt + 22, 0x2102);
+    let opt = nt + 24;
+    e.g.w16(opt, 0x10B);
+    e.g.w32(opt + 28, base);
+    e.g.w32(opt + 56, img);
+    e.g.w32(opt + 60, 0x400);
+    e.g.w32(opt + 92, 16);
+    let n_exp = names.len() as u32;
+    let ed = 0x400u32;
+    let funcs = ed + 40;
+    let name_ptrs = funcs + 4 * n_exp;
+    let ords = name_ptrs + 4 * n_exp;
+    let mut strings = ords + 2 * n_exp;
+    let dll_name = strings;
+    let upper = crate::api::normalise_dll(dll);
+    e.g.put_cstr(base + strings, &upper, upper.len() as u32 + 1);
+    strings += upper.len() as u32 + 1;
+    for (i, name) in names.iter().enumerate() {
+        let i = i as u32;
+        e.g.w32(base + funcs + 4 * i, exports[name].wrapping_sub(base));
+        e.g.w32(base + name_ptrs + 4 * i, strings);
+        e.g.w16(base + ords + 2 * i, i as u16);
+        if strings + name.len() as u32 + 1 >= img {
+            break;
+        }
+        e.g.put_cstr(base + strings, name, name.len() as u32 + 1);
+        strings += name.len() as u32 + 1;
+    }
+    for (k, v) in [(12, dll_name), (16, 1), (20, n_exp), (24, n_exp), (28, funcs), (32, name_ptrs), (36, ords)] {
+        e.g.w32(base + ed + k, v);
+    }
+    e.g.w32(opt + 96, ed);
+    e.g.w32(opt + 100, strings - ed);
     e.modules.push(Module {
         name: crate::api::normalise_dll(dll),
         path: format!("C:\\WINDOWS\\system32\\{}", dll.to_ascii_lowercase()),
         base,
-        size: 0x1_0000,
+        size: img,
         entry: 0,
         is_dll: true,
         sections: vec![],
-        exports: HashMap::new(),
+        exports,
         ordinals: HashMap::new(),
         resource_rva: 0,
         stack_reserve: 0,

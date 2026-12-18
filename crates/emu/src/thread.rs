@@ -67,6 +67,10 @@ pub struct Thread {
     pub priority: i32,
     /// deadline of the blocking call in progress (Sleep/WaitFor...)
     pub deadline: Option<f64>,
+    /// a frame was presented: the next PeekMessage waits for the display
+    pub frame_pending: bool,
+    /// queued user APCs (function, data)
+    pub apcs: VecDeque<(u32, u32)>,
 }
 
 impl Thread {
@@ -93,6 +97,8 @@ impl Thread {
             suspend_count: 0,
             priority: 0,
             deadline: None,
+            frame_pending: false,
+            apcs: VecDeque::new(),
         };
         t.set_u32(abi::FPU_CW, 0x27F);
         t.set_u32(abi::CPU_BUDGET, 100_000);

@@ -29,6 +29,8 @@ pub fn implicit(inst: &Inst) -> (Live, Live) {
         Inst::SetFlag(f, _) => (0, flag_bit(*f)),
         // helpers and guards see the full register state (written back before the call)
         Inst::Helper(..) | Inst::Guard(..) => (ALL_REGS, 0),
+        // may leave the function: everything must be up to date
+        Inst::Smc { .. } => (ALL, 0),
         Inst::StrOp { kind, rep, .. } => {
             let mut uses = reg_bit(6) | reg_bit(7) | flag_bit(Flag::DF);
             let mut defs = reg_bit(6) | reg_bit(7);
@@ -59,11 +61,27 @@ pub fn implicit(inst: &Inst) -> (Live, Live) {
 }
 
 /// State that must be valid when control leaves through this terminator.
-pub fn exit_live(term: &Term) -> Live {
+/// "flag_return": this function returns results in the flags (hand-written asm).
+pub fn exit_live(term: &Term, flag_return: bool) -> Live {
     match term {
         // calls and returns follow the C calling convention: flags are not preserved
-        Term::Call { .. } | Term::Return(_) => ALL_REGS,
+        Term::Call { .. } => ALL_REGS,
+        Term::Return(_) => {
+            if flag_return {
+                ALL
+            } else {
+                ALL_REGS
+            }
+        }
         Term::Exit(_) | Term::JumpInd(_) => ALL,
+        _ => 0,
+    }
+}
+
+/// State a terminator defines: a call may change every register and flag.
+pub fn term_defs(term: &Term) -> Live {
+    match term {
+        Term::Call { .. } => ALL,
         _ => 0,
     }
 }
@@ -78,7 +96,8 @@ pub fn liveness(f: &Function) -> (BTreeMap<u32, Live>, BTreeMap<u32, Live>) {
             gen |= u & !kill;
             kill |= d;
         }
-        gen |= exit_live(&b.term) & !kill;
+        gen |= exit_live(&b.term, f.flag_return) & !kill;
+        kill |= term_defs(&b.term);
         gen_kill.insert(a, (gen, kill));
     }
     let mut live_in: BTreeMap<u32, Live> = f.blocks.keys().map(|&a| (a, 0)).collect();
@@ -87,7 +106,7 @@ pub fn liveness(f: &Function) -> (BTreeMap<u32, Live>, BTreeMap<u32, Live>) {
     while changed {
         changed = false;
         for (&a, b) in f.blocks.iter().rev() {
-            let mut out = exit_live(&b.term);
+            let mut out = 0;
             for s in Function::successors(&b.term) {
                 out |= match live_in.get(&s) {
                     Some(l) => *l,
@@ -110,7 +129,8 @@ pub fn liveness(f: &Function) -> (BTreeMap<u32, Live>, BTreeMap<u32, Live>) {
 pub fn optimize(f: &mut Function) {
     let (_, live_out) = liveness(f);
     for (a, b) in f.blocks.iter_mut() {
-        let mut live = live_out[a];
+        // state needed just before the terminator executes
+        let mut live = (live_out[a] & !term_defs(&b.term)) | exit_live(&b.term, f.flag_return);
         let mut keep = vec![true; b.insts.len()];
         for (i, inst) in b.insts.iter().enumerate().rev() {
             match inst {
@@ -126,6 +146,56 @@ pub fn optimize(f: &mut Function) {
         b.insts.retain(|_| *it.next().unwrap());
     }
     dce(f);
+}
+
+/// Direct call targets whose callers read flags the callee leaves behind.
+pub fn flag_return_targets(f: &Function) -> Vec<u32> {
+    // Only count flags that guest instructions really read: leaving the unit
+    // (tail jumps) does not demand them here, unlike for code generation.
+    let mut gen = BTreeMap::new();
+    for (&a, b) in &f.blocks {
+        let (mut g, mut kill) = (0 as Live, 0 as Live);
+        for i in &b.insts {
+            let (u, d) = implicit(i);
+            // Helper/Guard/Smc "uses" are conservative, not real reads
+            let u = if matches!(i, Inst::Helper(..) | Inst::Guard(..) | Inst::Smc { .. }) { 0 } else { u };
+            g |= u & !kill;
+            kill |= d;
+        }
+        for v in Function::term_uses(&b.term) {
+            let _ = v;
+        }
+        if matches!(b.term, Term::Call { .. }) {
+            kill |= ALL;
+        }
+        gen.insert(a, (g & ALL_FLAGS_MASK, kill));
+    }
+    let mut live_in: BTreeMap<u32, Live> = f.blocks.keys().map(|&a| (a, 0)).collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (&a, b) in f.blocks.iter().rev() {
+            let mut out = 0;
+            for s in Function::successors(&b.term) {
+                out |= live_in.get(&s).copied().unwrap_or(0);
+            }
+            let (g, kill) = gen[&a];
+            let inn = g | (out & !kill);
+            if inn != live_in[&a] {
+                live_in.insert(a, inn);
+                changed = true;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for b in f.blocks.values() {
+        if let Term::Call { target: CallTarget::Direct(t), ret } = &b.term {
+            if live_in.get(ret).is_some_and(|l| l & ALL_FLAGS_MASK != 0) {
+                out.push(*t);
+            }
+        }
+    }
+    out
 }
 
 pub fn dce(f: &mut Function) {

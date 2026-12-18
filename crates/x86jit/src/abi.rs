@@ -97,6 +97,9 @@ pub mod helper {
     pub const FBSTP: i32 = 23;
     /// debug tracing: a = block address
     pub const TRACE: i32 = 24;
+    /// self-modifying code: a = written address (or range start), b = range end (0 = single store);
+    /// returns 1 if translations were invalidated
+    pub const SMC: i32 = 25;
 }
 
 /// Special next-eip values returned by generated code.

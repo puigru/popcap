@@ -299,6 +299,9 @@ fn thread_finished(tid: u32, code: u32) {
 /// wrappers of rt_yield / rt_wait); "callbacks" = { log, present, persist, exit }.
 #[wasm_bindgen]
 pub fn rt_init(suspenders: JsValue, callbacks: JsValue) -> Result<(), JsValue> {
+    std::panic::set_hook(Box::new(|info| {
+        log(&format!("PANIC: {info}"));
+    }));
     let exports = wasm_bindgen::exports();
     let rt = Object::new();
     Reflect::set(&rt, &"lookup".into(), &get(&exports, "rt_lookup"))?;
