@@ -38,6 +38,34 @@ for (const f of walk(dir)) { rt.rt_add_file(path.relative(dir, f), fs.readFileSy
 console.log('added', count, 'files');
 rt.rt_start(exe, opt.trace ?? '');
 setInterval(() => rt.rt_frame(), 16).unref();
+if (opt.fps) {
+  let last = 0;
+  setInterval(() => { console.log(((performance.now() - t0) / 1000).toFixed(2).padStart(7), 'fps', frames - last); last = frames; }, 1000).unref();
+}
+// scripted input: --clicks=t,x,y;t,x,y  (seconds since start, game coordinates)
+for (const step of (opt.clicks ?? '').split(';').filter(Boolean)) {
+  const [t, x, y] = step.split(',').map(Number);
+  setTimeout(() => {
+    console.log(((performance.now() - t0) / 1000).toFixed(2).padStart(7), 'INPUT click', x, y);
+    rt.rt_input(0, x, y, 0);
+    rt.rt_input(1, x, y, 0);
+    setTimeout(() => rt.rt_input(2, x, y, 0), 100);
+  }, t * 1000).unref();
+}
+// scripted typing: --keys=t,text;t,text  (WM_CHAR for each character, "\n" = Enter)
+for (const step of (opt.keys ?? '').split(';').filter(Boolean)) {
+  const [t, ...rest] = step.split(',');
+  const text = rest.join(',').replace(/\\n/g, String.fromCharCode(13));
+  setTimeout(() => {
+    console.log(((performance.now() - t0) / 1000).toFixed(2).padStart(7), 'INPUT keys', JSON.stringify(text));
+    for (const ch of text) {
+      const vk = ch === String.fromCharCode(13) ? 13 : ch.toUpperCase().charCodeAt(0);
+      rt.rt_input(4, vk, 0, 0);
+      rt.rt_input(6, ch.charCodeAt(0), 0, 0);
+      rt.rt_input(5, vk, 0, 0);
+    }
+  }, Number(t) * 1000).unref();
+}
 const timer = setTimeout(() => { console.log('time limit reached'); finish(); }, seconds * 1000);
 function finish() {
   clearTimeout(timer);

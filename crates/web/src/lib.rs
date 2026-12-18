@@ -392,15 +392,23 @@ pub fn rt_stats() -> String {
         let mut top: Vec<(&String, &u64)> = s.api_counts.iter().collect();
         top.sort_by(|a, b| b.1.cmp(a.1));
         let top: Vec<String> = top.iter().take(12).map(|(k, v)| format!("{k}={v}")).collect();
+        let codes = if s.codes.is_empty() {
+            String::new()
+        } else {
+            let mut c: Vec<String> = s.codes.keys().cloned().collect();
+            c.sort();
+            format!("\ncodes: {}", c.join(" "))
+        };
         format!(
-            "functions compiled: {}, guest instructions: {}, wasm: {} KiB, compile time: {:.0} ms, API calls: {}, heap: {} KiB\ntop APIs: {}",
+            "functions compiled: {}, guest instructions: {}, wasm: {} KiB, compile time: {:.0} ms, API calls: {}, heap: {} KiB\ntop APIs: {}{}",
             s.functions,
             s.guest_insns,
             s.wasm_bytes / 1024,
             s.compile_ms,
             s.api_calls,
             e.heap.bytes_in_use / 1024,
-            top.join(", ")
+            top.join(", "),
+            codes
         )
     })
 }

@@ -67,23 +67,28 @@ pub fn helper(cpu: u32, id: i32, a: u32, b: u32) -> u32 {
             let v = t as u64;
             if a == 0 { v as u32 } else { (v >> 32) as u32 }
         }
-        h::FSIN => {
-            f.set(0, f.st(0).sin());
-            0
-        }
-        h::FCOS => {
-            f.set(0, f.st(0).cos());
-            0
-        }
-        h::FSINCOS => {
+        // fsin/fcos/fsincos/fptan: C2 = 1 (operand unchanged) when |x| >= 2^63,
+        // else C2 = 0.  The CRT tests C2 right after these instructions and runs
+        // an fprem1 range reduction when it is set, so it must not stay stale.
+        h::FSIN | h::FCOS | h::FSINCOS | h::FPTAN => {
             let x = f.st(0);
-            f.set(0, x.sin());
-            f.push(x.cos());
-            0
-        }
-        h::FPTAN => {
-            f.set(0, f.st(0).tan());
-            f.push(1.0);
+            if !(x.abs() < 9.223_372_036_854_775_808e18) && x.is_finite() {
+                f.set_sw(f.sw() | 0x0400);
+                return 0;
+            }
+            f.set_sw(f.sw() & !0x0400);
+            match id {
+                h::FSIN => f.set(0, x.sin()),
+                h::FCOS => f.set(0, x.cos()),
+                h::FSINCOS => {
+                    f.set(0, x.sin());
+                    f.push(x.cos());
+                }
+                _ => {
+                    f.set(0, x.tan());
+                    f.push(1.0);
+                }
+            }
             0
         }
         h::FPATAN => {

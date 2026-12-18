@@ -43,6 +43,8 @@ pub struct Emu {
     pub vfs: Vfs,
     /// guest code address -> function table index
     pub code: HashMap<u32, u32>,
+    /// direct-mapped (addr, index) cache probed inline by generated code
+    lookup_cache: Box<[u32]>,
     pub thunks: Vec<Thunk>,
     pub thunk_by_name: HashMap<(String, String), u32>,
     pending_thunks: Vec<u32>,
@@ -91,18 +93,23 @@ pub struct Stats {
     pub compile_ms: f64,
     pub api_calls: u64,
     pub api_counts: HashMap<String, u64>,
+    /// with trace "codes": instruction forms of every compiled function
+    pub codes: HashMap<String, u64>,
 }
 
 /// Small fixed allocations (PEB, process parameters, strings) live here.
 pub const MISC_BASE: u32 = 0x0001_0000;
 pub const MISC_END: u32 = 0x0010_0000;
+/// One executable page for native x86 API stubs (see api::native_stub).
+pub const NATIVE_BASE: u32 = MISC_END - 0x1000;
 
 impl Emu {
     pub fn new(host: Box<dyn Host>, vfs: Vfs) -> Emu {
         let g = Guest::allocate(GUEST_SIZE);
         let mut vm = Vm::default();
         vm.reserve(0, 0, 0);
-        vm.reserve(MISC_BASE, MISC_END - MISC_BASE, 4).unwrap();
+        vm.reserve(MISC_BASE, NATIVE_BASE - MISC_BASE, 4).unwrap();
+        vm.reserve(NATIVE_BASE, MISC_END - NATIVE_BASE, 0x20).unwrap();
         vm.reserve(THUNK_BASE, GUEST_SIZE - THUNK_BASE, 0x20).unwrap();
         let mut e = Emu {
             g,
@@ -111,6 +118,7 @@ impl Emu {
             host,
             vfs,
             code: HashMap::new(),
+            lookup_cache: vec![0u32; 2 * x86jit::wasm::LOOKUP_CACHE_ENTRIES as usize].into_boxed_slice(),
             thunks: Vec::new(),
             thunk_by_name: HashMap::new(),
             pending_thunks: Vec::new(),
@@ -159,7 +167,7 @@ impl Emu {
     pub fn misc_alloc(&mut self, size: u32) -> u32 {
         let a = self.misc_cursor.div_ceil(16) * 16;
         self.misc_cursor = a + size;
-        assert!(self.misc_cursor < MISC_END, "misc area exhausted");
+        assert!(self.misc_cursor < NATIVE_BASE, "misc area exhausted");
         a
     }
 
@@ -203,6 +211,19 @@ impl Emu {
         if let Some(&id) = self.thunk_by_name.get(&key) {
             return Self::thunk_addr(id);
         }
+        // trivial, very hot APIs run as x86 code that the recompiler inlines
+        if let Some(code) = api::native_stub(&key.0, name) {
+            let tag = format!("native:{}!{}", key.0, name);
+            if let Some(&p) = self.string_cache.get(&tag) {
+                return p;
+            }
+            let used: u32 = self.string_cache.keys().filter(|k| k.starts_with("native:")).count() as u32;
+            let p = NATIVE_BASE + used * 64;
+            assert!(code.len() <= 64 && p + 64 <= MISC_END, "native stub area exhausted");
+            self.g.write(p, code);
+            self.string_cache.insert(tag, p);
+            return p;
+        }
         let def = api::lookup_api(&key.0, name);
         let id = self.thunks.len() as u32;
         self.thunks.push(Thunk { dll: key.0.clone(), name: name.to_string(), def });
@@ -245,6 +266,21 @@ impl Emu {
     // -- code -----------------------------------------------------------------
     /// Table index of the compiled function for "addr", compiling it on a miss.
     pub fn lookup(&mut self, addr: u32) -> u32 {
+        let i = self.lookup_slow(addr);
+        if self.code.get(&addr) == Some(&i) {
+            let s = 2 * x86jit::wasm::lookup_cache_slot(addr) as usize;
+            self.lookup_cache[s] = addr;
+            self.lookup_cache[s + 1] = i;
+        }
+        i
+    }
+
+    /// Drop every cached lookup (after translations were removed).
+    fn clear_lookup_cache(&mut self) {
+        self.lookup_cache.fill(0);
+    }
+
+    fn lookup_slow(&mut self, addr: u32) -> u32 {
         if let Some(&i) = self.code.get(&addr) {
             return i;
         }
@@ -308,8 +344,15 @@ impl Emu {
             trace_blocks: self.trace_blocks,
             flag_return: self.flag_return.contains(&addr),
             smc_bitmap: self.writable_code(addr).then(|| self.code_pages.as_ptr() as usize as u32),
+            lookup_cache: Some(self.lookup_cache.as_ptr() as usize as u32),
+            no_opt: self.trace_api.contains("noopt"),
         };
         let (wasm, f) = x86jit::compile_wasm(&src, addr, &opts)?;
+        if self.trace_api.contains("codes") {
+            for c in x86jit::instruction_forms(&GuestCode { emu: self }, addr, 6000) {
+                *self.stats.codes.entry(c).or_default() += 1;
+            }
+        }
         let idx = self.host.install_function(&wasm)?;
         self.code.insert(addr, idx);
         let ranges: Vec<(u32, u32)> = f.blocks.values().map(|b| (b.addr, b.end)).collect();
@@ -325,6 +368,7 @@ impl Emu {
             if self.flag_return.insert(t) {
                 // already translated without storing flags at "ret": translate again
                 if self.code.remove(&t).is_some() {
+                    self.clear_lookup_cache();
                     self.log(&format!("{t:#x} returns flags to its callers: recompiling"));
                 }
             }
@@ -369,6 +413,9 @@ impl Emu {
         for a in &hit {
             self.fn_ranges.remove(a);
             self.code.remove(a);
+        }
+        if !hit.is_empty() {
+            self.clear_lookup_cache();
         }
         // recompute the touched pages
         for p in lo >> 12..=(hi - 1) >> 12 {
@@ -440,6 +487,9 @@ impl Emu {
         let before = self.code.len();
         self.code.retain(|&a, _| !(a >= start && a < end) || Self::thunk_id(a).is_some());
         let n = before - self.code.len();
+        if n > 0 {
+            self.clear_lookup_cache();
+        }
         if n > 0 {
             self.log(&format!("invalidated {n} translations in {start:#x}..{end:#x}"));
         }

@@ -70,11 +70,13 @@ pub struct Builder {
     ins_addr: u32,
     /// an operand used a register the lifter does not model (MMX/SSE/...)
     bad_register: Option<Register>,
+    /// unsupported instructions met while lifting this block
+    unimpl: Vec<u32>,
 }
 
 impl Builder {
     fn new(types: Vec<Ty>) -> Self {
-        Builder { types, insts: Vec::new(), regs: [None; 8], flags: [None; 7], last: LastFlags::Unknown, top: None, ins_addr: 0, bad_register: None }
+        Builder { types, insts: Vec::new(), regs: [None; 8], flags: [None; 7], last: LastFlags::Unknown, top: None, ins_addr: 0, bad_register: None, unimpl: Vec::new() }
     }
     fn val(&mut self, ty: Ty) -> V {
         let v = V(self.types.len() as u32);
@@ -640,13 +642,29 @@ impl Builder {
     /// Round per the x87 control word (or truncate) and convert to i64.
     fn fround_to_i64(&mut self, v: V, truncate: bool) -> V {
         let r = if truncate { self.fun(FUnOp::Trunc, v) } else { self.fround(v) };
-        self.cvt(CvtOp::I64TruncF64S, r)
+        let i = self.cvt(CvtOp::I64TruncF64S, r);
+        // NaN and values outside the i64 range give the "integer indefinite" value
+        let lo = self.cf(-9.223_372_036_854_775_808e18);
+        let hi = self.cf(9.223_372_036_854_775_808e18);
+        let ge = self.fcmp(FCmpOp::Ge, r, lo);
+        let lt = self.fcmp(FCmpOp::Lt, r, hi);
+        let ok = self.bin(BinOp::And, ge, lt);
+        let indef = self.c64(0x8000_0000_0000_0000);
+        self.select(Ty::I64, ok, i, indef)
     }
 }
 
 /// Lift a discovered function to IR.
 pub fn lift_function(cfg: &FunctionCfg, smc: bool) -> Result<Function, String> {
-    let mut f = Function { entry: cfg.entry, blocks: BTreeMap::new(), next_value: 0, types: Vec::new(), flag_return: false };
+    let mut f = Function {
+        entry: cfg.entry,
+        blocks: BTreeMap::new(),
+        next_value: 0,
+        types: Vec::new(),
+        flag_return: false,
+        unimplemented: Vec::new(),
+        flag_entry_calls: Default::default(),
+    };
     let leaders: Vec<u32> = cfg.leaders.iter().copied().filter(|l| cfg.insns.contains_key(l)).collect();
     for &start in &leaders {
         let mut b = Builder::new(std::mem::take(&mut f.types));
@@ -693,6 +711,7 @@ pub fn lift_function(cfg: &FunctionCfg, smc: bool) -> Result<Function, String> {
         let term = fix_targets(term, cfg);
         let back_edge = Function::successors(&term).iter().any(|&t| t <= start);
         f.types = std::mem::take(&mut b.types);
+        f.unimplemented.append(&mut b.unimpl);
         f.blocks.insert(start, Block { addr: start, end, insts: b.insts, term, guest_insns: count, back_edge });
     }
     f.next_value = f.types.len() as u32;
@@ -770,6 +789,7 @@ impl<'a> Ops<'a> {
 }
 
 fn unimplemented(b: &mut Builder, addr: u32) -> Term {
+    b.unimpl.push(addr);
     let a = b.c(addr);
     let z = b.c(0);
     b.helper(helper::UNIMPLEMENTED, a, z);
@@ -800,6 +820,14 @@ fn lift_insn(b: &mut Builder, ins: &Instruction, cfg: &FunctionCfg) -> Option<Te
             let v = o.read(b, 1, ws);
             let v = if m == M::Movsx { b.sext(v, ws) } else { v };
             o.write(b, 0, w0, v);
+        }
+        M::Xlatb => {
+            // al = [ebx + zero-extended al]
+            let bx = b.reg(EBX);
+            let al = b.read_gpr(Register::AL);
+            let a = b.bin(Add, bx, al);
+            let v = b.load(MemTy::U8, Space::Guest, a, 0);
+            b.write_gpr(Register::AL, v);
         }
         M::Lea => {
             // lea never applies the segment base

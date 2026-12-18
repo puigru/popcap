@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>presenter test</title>
+<body>
+<pre id="out">running</pre>
+<script type="module">
+// Uploads a synthetic BGRX frame (odd pitch, nonzero offset, like a DirectDraw
+// surface inside wasm memory) through each presenter, reads the canvas back
+// and checks that every sampled pixel has the expected colour.
+import { createPresenter } from '../js/presenter.js';
+const W = 320, H = 240, PITCH = W * 4 + 64, OFF = 4096;
+const mem = new ArrayBuffer(OFF + PITCH * H);
+const px = new Uint8Array(mem);
+const colour = (x, y) => [(x * 255 / (W - 1)) | 0, (y * 255 / (H - 1)) | 0, ((x ^ y) & 1) ? 200 : 40];
+for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+  const [r, g, b] = colour(x, y), i = OFF + y * PITCH + x * 4;
+  px[i] = b; px[i + 1] = g; px[i + 2] = r; px[i + 3] = 0;  // BGRX, X = 0
+}
+const results = {};
+for (const kind of ['webgpu', 'webgpu-offscreen', 'webgl2']) {
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  document.body.append(canvas);
+  try {
+    const p = await createPresenter(canvas, { prefer: kind.replace('-offscreen', ''), offscreen: kind.endsWith('offscreen') });
+    p.smooth = false;
+    p.present(mem, OFF, W, H, PITCH);
+    const rb = await p.readback();
+    let bad = 0, checked = 0, first = null;
+    for (let y = 0; y < H; y += 7) for (let x = 0; x < W; x += 5) {
+      const [r, g, b] = colour(x, y), i = (y * rb.width + x) * 4;
+      const got = [rb.rgba[i], rb.rgba[i + 1], rb.rgba[i + 2], rb.rgba[i + 3]];
+      checked++;
+      if (Math.abs(got[0] - r) > 1 || Math.abs(got[1] - g) > 1 || Math.abs(got[2] - b) > 1 || got[3] !== 255) { bad++; first ??= { x, y, want: [r, g, b, 255], got }; }
+    }
+    results[kind] = { presenter: p.kind, checked, bad, first };
+  } catch (e) { results[kind] = { error: String(e.message ?? e) }; }
+}
+document.querySelector('#out').textContent = JSON.stringify(results, null, 1);
+document.title = 'done';
+</script>

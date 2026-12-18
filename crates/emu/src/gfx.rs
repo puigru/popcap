@@ -661,6 +661,10 @@ fn surf_blt(e: &mut Emu, a: &Args) -> Ret {
     let Some(dst) = e.dd.surfaces.get(&a.get(0)).cloned() else { return Ret::V(DDERR_INVALIDPARAMS) };
     let flags = a.get(4);
     let mut dr = read_rect(e, a.get(1), &dst);
+    if e.trace_api.contains("bltrect") {
+        let sr = e.dd.surfaces.get(&a.get(2)).map(|s| read_rect(e, a.get(3), s));
+        e.log(&format!("Blt dst {:#x} {:?} <- src {:#x} {:?} flags {flags:#x}", a.get(0), (dr.l, dr.t, dr.r, dr.b), a.get(2), sr.map(|r| (r.l, r.t, r.r, r.b))));
+    }
     if dst.primary && !e.dd.fullscreen {
         // windowed: destination rectangles are in screen coordinates; we keep
         // the game's window at the origin of our "desktop" surface
@@ -730,6 +734,10 @@ fn present(e: &mut Emu, primary: u32) {
         _ => (s.width, s.height),
     };
     e.dd.frames += 1;
+    if e.trace_api.contains("fpucw") && e.dd.frames % 100 == 0 {
+        let cw = e.thread().u32(x86jit::abi::FPU_CW);
+        e.log(&format!("frame {}: x87 control word {cw:#06x}", e.dd.frames));
+    }
     let frame = Frame { width: w, height: h, pixels: e.g.host_offset() + s.bits, pitch: s.pitch };
     e.host.present(&frame);
     // pace the game to the display: the next host call after a present waits for a frame

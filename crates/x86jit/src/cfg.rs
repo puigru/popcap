@@ -40,6 +40,32 @@ pub struct FunctionCfg {
 const MAX_INSN_LEN: usize = 15;
 const MAX_TABLE: u32 = 4096;
 
+/// Does the code at "addr" read arithmetic flags before writing them?
+/// A short forward scan along the fall-through path (and direct jumps);
+/// calls, returns and indirect branches end it with "no".
+pub fn reads_flags_at_entry(src: &dyn CodeSource, addr: u32) -> bool {
+    use iced_x86::RflagsBits as R;
+    const ARITH: u32 = R::OF | R::SF | R::ZF | R::AF | R::CF | R::PF;
+    let mut defined = 0u32;
+    let mut pc = addr;
+    for _ in 0..48 {
+        let Some(ins) = decode_at(src, pc) else { return false };
+        if ins.rflags_read() & ARITH & !defined != 0 {
+            return true;
+        }
+        defined |= ins.rflags_modified() & ARITH;
+        if defined == ARITH {
+            return false;
+        }
+        match ins.flow_control() {
+            FlowControl::Next | FlowControl::ConditionalBranch => pc = ins.next_ip32(),
+            FlowControl::UnconditionalBranch if ins.op0_kind() == OpKind::NearBranch32 => pc = ins.near_branch32(),
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn decode_at(src: &dyn CodeSource, addr: u32) -> Option<Instruction> {
     let mut buf = [0u8; MAX_INSN_LEN];
     let n = src.read(addr, &mut buf);

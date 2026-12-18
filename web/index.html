@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PopCap Arcade</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%237bc043'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="bar">
+  <h1>PopCap Arcade</h1>
+  <input id="search" type="search" placeholder="Search games" autocomplete="off">
+  <label class="file-button" title="Extract and run an installer from your disk">
+    Open installer…<input id="local-file" type="file" accept=".exe" hidden>
+  </label>
+  <span id="storage" class="muted"></span>
+</header>
+
+<main id="library">
+  <p class="intro">
+    The original PopCap installers from the
+    <a href="https://archive.org/details/PopCap-Games" target="_blank" rel="noopener">archive.org PopCap collection</a>.
+    Pick a game: the installer is downloaded once and kept in this browser, its
+    files are unpacked in WebAssembly, and the Windows game runs in a recompiler.
+  </p>
+  <div id="games" class="grid"></div>
+</main>
+
+<section id="player" hidden>
+  <div class="player-bar">
+    <button id="quit">← Library</button>
+    <span id="player-title"></span>
+    <span id="player-status" class="muted"></span>
+    <span class="spacer"></span>
+    <label><input id="smooth" type="checkbox" checked> Smooth scaling</label>
+    <button id="fullscreen">Fullscreen</button>
+    <button id="toggle-log">Log</button>
+  </div>
+  <div id="stage">
+    <canvas id="screen" tabindex="0"></canvas>
+    <div id="overlay"><div id="overlay-text"></div><progress id="overlay-progress" max="1" hidden></progress></div>
+  </div>
+  <pre id="log" hidden></pre>
+</section>
+
+<template id="card">
+  <article class="card">
+    <h2 class="name"></h2>
+    <div class="meta"><select class="lang"></select><span class="size muted"></span></div>
+    <div class="state muted"></div>
+    <progress class="progress" max="1" hidden></progress>
+    <div class="actions">
+      <button class="play">Play</button>
+      <button class="remove" title="Remove the cached installer">Remove</button>
+    </div>
+  </article>
+</template>
+</body>
+</html>

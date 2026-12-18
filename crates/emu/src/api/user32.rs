@@ -26,6 +26,7 @@ pub const WM_SHOWWINDOW: u32 = 0x18;
 pub const WM_ACTIVATEAPP: u32 = 0x1C;
 pub const WM_SETCURSOR: u32 = 0x20;
 pub const WM_NCCREATE: u32 = 0x81;
+pub const WM_NCACTIVATE: u32 = 0x86;
 pub const WM_NCDESTROY: u32 = 0x82;
 pub const WM_KEYDOWN: u32 = 0x100;
 pub const WM_KEYUP: u32 = 0x101;
@@ -105,6 +106,8 @@ pub struct User {
     pub reg_messages: HashMap<String, u32>,
     pub quit: Option<u32>,
     pub peek_count: u32,
+    /// the application has been activated (WM_ACTIVATEAPP/WM_ACTIVATE/WM_SETFOCUS sent)
+    pub activated: bool,
 }
 
 impl User {
@@ -114,6 +117,25 @@ impl User {
     pub fn main_window(&self) -> Option<&Window> {
         self.windows.values().find(|w| w.parent == 0 && w.visible).or_else(|| self.windows.values().find(|w| w.parent == 0))
     }
+}
+
+/// The first visible top-level window becomes the foreground window: like
+/// Windows, tell it that the application, the window and the keyboard focus
+/// are now its own.  (Games keep "has focus" state from these messages and
+/// ignore keyboard input or show no caret without them.)
+pub fn activate_if_first(e: &mut Emu, hwnd: u32) {
+    let top_visible = e.user.windows.get(&hwnd).is_some_and(|w| w.parent == 0 && w.visible);
+    if e.user.activated || !top_visible {
+        return;
+    }
+    e.user.activated = true;
+    e.user.active = hwnd;
+    e.user.focus = hwnd;
+    let tid = e.current;
+    post(e, hwnd, WM_ACTIVATEAPP, 1, tid);
+    post(e, hwnd, WM_NCACTIVATE, 1, 0);
+    post(e, hwnd, WM_ACTIVATE, 1, 0);
+    post(e, hwnd, WM_SETFOCUS, 0, 0);
 }
 
 fn lparam_xy(x: i32, y: i32) -> u32 {
@@ -333,7 +355,7 @@ async fn create_window(a: Args, wide: bool) -> Ret {
                 hinstance: a.get(10),
             },
         );
-        if e.user.focus == 0 && a.get(8) == 0 {
+        if e.user.focus == 0 && a.get(8) == 0 && style & 0x1000_0000 != 0 {
             e.user.focus = hwnd;
             e.user.active = hwnd;
         }
@@ -368,6 +390,7 @@ async fn create_window(a: Args, wide: bool) -> Ret {
     }
     send_message(hwnd, WM_SIZE, 0, lparam_xy(w, h)).await;
     send_message(hwnd, WM_MOVE, 0, 0).await;
+    with(|e| activate_if_first(e, hwnd));
     Ret::V(hwnd)
 }
 
@@ -495,6 +518,11 @@ pub fn register(r: &mut Registry) {
                 lparam: e.g.u32(a.get(0) + 12),
                 time: 0,
             });
+            with(|e| {
+                if e.trace_api.contains("msgs") && m.message != WM_TIMER && m.message != 0x200 {
+                    e.log(&format!("dispatch hwnd {:#x} msg {:#x} wparam {:#x} lparam {:#x}", m.hwnd, m.message, m.wparam, m.lparam));
+                }
+            });
             if m.message == WM_TIMER && m.lparam != 0 {
                 let t = with(|e| e.host.now_ms() as u32);
                 return Ret::V(call_guest(m.lparam, vec![m.hwnd, WM_TIMER, m.wparam, t]).await);
@@ -521,6 +549,7 @@ pub fn register(r: &mut Registry) {
             w.visible = a.get(1) != 0;
             w.invalid = true;
         }
+        activate_if_first(e, a.get(0));
         Ret::V(prev as u32)
     });
     r.sync(U, "UpdateWindow", 1, |_, _| Ret::V(1));

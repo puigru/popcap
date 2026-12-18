@@ -38,11 +38,16 @@ pub struct Options {
     pub flag_return: bool,
     /// Self-modifying-code checks: host address of the per-page "has translated code" bitmap.
     pub smc_bitmap: Option<u32>,
+    /// Host address of the runtime's lookup cache (see wasm::lookup_cache_slot):
+    /// indirect transfers probe it inline before calling "lookup".
+    pub lookup_cache: Option<u32>,
+    /// Debug: skip the IR optimizer (dead flag/register elimination).
+    pub no_opt: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { guest_base: 0, max_blocks: 4096, trace_blocks: false, flag_return: false, smc_bitmap: None }
+        Options { guest_base: 0, max_blocks: 4096, trace_blocks: false, flag_return: false, smc_bitmap: None, lookup_cache: None, no_opt: false }
     }
 }
 
@@ -51,7 +56,16 @@ pub fn translate(src: &dyn CodeSource, entry: u32, opts: &Options) -> Result<Fun
     let cfg = discover(src, entry, opts.max_blocks)?;
     let mut f = lift::lift_function(&cfg, opts.smc_bitmap.is_some())?;
     f.flag_return = opts.flag_return;
-    opt::optimize(&mut f);
+    for b in f.blocks.values() {
+        if let ir::Term::Call { target: ir::CallTarget::Direct(t), .. } = b.term {
+            if src.is_code(t) && cfg::reads_flags_at_entry(src, t) {
+                f.flag_entry_calls.insert(t);
+            }
+        }
+    }
+    if !opts.no_opt {
+        opt::optimize(&mut f);
+    }
     Ok(f)
 }
 
@@ -60,4 +74,12 @@ pub fn compile_wasm(src: &dyn CodeSource, entry: u32, opts: &Options) -> Result<
     let f = translate(src, entry, opts)?;
     let bytes = wasm::emit_module(&f, opts);
     Ok((bytes, f))
+}
+
+/// Debug: the instruction forms (iced "Code" names) of the function at "entry".
+pub fn instruction_forms(src: &dyn CodeSource, entry: u32, max_blocks: usize) -> Vec<String> {
+    match discover(src, entry, max_blocks) {
+        Ok(cfg) => cfg.insns.values().map(|i| format!("{:?}", i.code())).collect(),
+        Err(_) => Vec::new(),
+    }
 }

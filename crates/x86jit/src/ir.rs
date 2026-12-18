@@ -283,6 +283,12 @@ pub struct Function {
     pub types: Vec<Ty>,
     /// the function returns results in the flags (its callers read them)
     pub flag_return: bool,
+    /// addresses of instructions the lifter does not support (they raise UNIMPLEMENTED)
+    pub unimplemented: Vec<u32>,
+    /// Direct call targets that read incoming flags before setting them
+    /// (hand-written CRT code: "call check; call next" where "next" starts
+    /// with a conditional jump).  Flags are live across calls to these.
+    pub flag_entry_calls: std::collections::BTreeSet<u32>,
 }
 
 impl Function {

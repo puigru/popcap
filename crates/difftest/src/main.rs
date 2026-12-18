@@ -68,7 +68,7 @@ type Gen = fn(&mut CodeAssembler, &mut Rng) -> Result<(), IcedError>;
 macro_rules! alu {
     ($name:ident, $op:ident) => {
         fn $name(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
-            match r.below(9) {
+            match r.below(12) {
                 0 => a.$op(r.pick(&R32), r.pick(&R32)),
                 1 => a.$op(r.pick(&R32), r.val() as i32),
                 2 => a.$op(r.pick(&R16), r.pick(&R16)),
@@ -77,6 +77,10 @@ macro_rules! alu {
                 5 => a.$op(r.pick(&R32), m32(r)),
                 6 => a.$op(m8(r), r.val() as i32 & 0x7F),
                 7 => a.$op(r.pick(&R8), r.val() as i32 & 0x7F),
+                // immediates with the top bit set (imm8 >= 0x80, imm16 >= 0x8000, sign-extended imm8)
+                8 => a.$op(r.pick(&R8), (r.val() as i32 & 0x7F) - 0x80),
+                9 => a.$op(r.pick(&R16), (r.val() as i32 & 0x7FFF) - 0x8000),
+                10 => a.$op(r.pick(&R32), (r.val() as i32 & 0x7F) - 0x80),
                 _ => a.$op(r.pick(&R16), (r.val() as i32) & 0x7FFF),
             }
         }
@@ -186,7 +190,7 @@ fn g_div(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
     }
 }
 fn g_move(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
-    match r.below(14) {
+    match r.below(15) {
         0 => a.movzx(r.pick(&R32), r.pick(&R8)),
         1 => a.movsx(r.pick(&R32), r.pick(&R8)),
         2 => a.movzx(r.pick(&R32), r.pick(&R16)),
@@ -200,6 +204,11 @@ fn g_move(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
         10 => a.cbw(),
         11 => a.cwd(),
         12 => a.mov(m16(r), r.pick(&R16)),
+        13 => {
+            // keep the table inside the mapped data area
+            a.lea(ebx, dword_ptr(ebp + r.below(0x80) as i32))?;
+            a.xlatb()
+        }
         _ => a.xchg(m32(r), r.pick(&R32)),
     }
 }
@@ -233,7 +242,7 @@ fn g_jcc(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
     if r.below(2) == 0 {
         a.cmp(r.pick(&R32), r.pick(&R32))?;
     }
-    match r.below(16) {
+    match r.below(18) {
         0 => a.jo(skip), 1 => a.jno(skip), 2 => a.jb(skip), 3 => a.jae(skip), 4 => a.je(skip), 5 => a.jne(skip),
         6 => a.jbe(skip), 7 => a.ja(skip), 8 => a.js(skip), 9 => a.jns(skip), 10 => a.jp(skip), 11 => a.jnp(skip),
         12 => a.jl(skip), 13 => a.jge(skip), 14 => a.jle(skip), _ => a.jg(skip),
@@ -335,18 +344,146 @@ fn g_fpu(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
         12 => { a.fistp(dword_ptr(ebp + 0x100))?; a.fild(dword_ptr(ebp + 0x100))? }
         13 => { a.frndint()?; a.fxch(st0, st1)?; a.fstp(st0)? }
         14 => { a.fstp(dword_ptr(ebp + 0x108))?; a.fld(dword_ptr(ebp + 0x108))?; a.faddp(st1, st0)? }
+        // 80-bit round trip, then the CRT's 80-bit 2*pi constant
+        15 => { a.fstp(tword_ptr(ebp + 0x120))?; a.fld(tword_ptr(ebp + 0x120))?; a.faddp(st1, st0)? }
+        16 => {
+            a.mov(dword_ptr(ebp + 0x130), 0x2168_C235u32 as i32)?;
+            a.mov(dword_ptr(ebp + 0x134), 0xC90F_DAA2u32 as i32)?;
+            a.mov(word_ptr(ebp + 0x138), 0x4001)?;
+            a.fld(tword_ptr(ebp + 0x130))?;
+            a.fmulp(st1, st0)?
+        }
         _ => { a.fcom_2(st0, st1)?; a.fnstsw(ax)?; a.sahf()?; a.fstp(st0)?; a.fldz()? }
     }
     a.fstp(qword_ptr(ebp + 0x110))?;
     a.fstp(qword_ptr(ebp + 0x118))
 }
 
+/// x87 with a deep register stack: five values, then st(i) operands as
+/// x87 arithmetic with memory operands (m32fp, m64fp, m16int, m32int, m64int),
+/// compares, and the remaining register forms.
+fn g_fpu_mem(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    // a float32 and an int32/int16 copy of table values next to the doubles
+    a.fld(fpu_m64(r))?;
+    a.fst(dword_ptr(ebp + 0x180))?;
+    a.fld(fpu_m64(r))?;
+    a.fld(fpu_m64(r))?;
+    let m32 = dword_ptr(ebp + 0x180);
+    let i32m = dword_ptr(ebp + 0x188);
+    let i16m = word_ptr(ebp + 0x18c);
+    a.mov(i32m, (r.val() as i32) % 100_000 + 1)?;
+    a.mov(i16m, (r.below(2000) as i32) - 1000 | 1)?;
+    match r.below(26) {
+        0 => a.fadd(m32)?,
+        1 => a.fsub(m32)?,
+        2 => a.fsubr(m32)?,
+        3 => a.fmul(m32)?,
+        4 => a.fdiv(m32)?,
+        5 => a.fdivr(m32)?,
+        6 => a.fsub(fpu_m64(r))?,
+        7 => a.fsubr(fpu_m64(r))?,
+        8 => a.fmul(fpu_m64(r))?,
+        9 => a.fdiv(fpu_m64(r))?,
+        10 => a.fdivr(fpu_m64(r))?,
+        11 => a.fiadd(i32m)?,
+        12 => a.fisub(i32m)?,
+        13 => a.fisubr(i32m)?,
+        14 => a.fimul(i32m)?,
+        15 => a.fidiv(i32m)?,
+        16 => a.fidivr(i16m)?,
+        17 => { a.fcom(m32)?; a.fnstsw(ax)?; a.and(eax, 0x4500)? }
+        18 => { a.fcomp(fpu_m64(r))?; a.fnstsw(ax)?; a.and(eax, 0x4500)?; a.fldz()? }
+        19 => { a.fcomp_2(st0, st2)?; a.fnstsw(ax)?; a.and(eax, 0x4500)?; a.fldz()? }
+        20 => a.fdivr_2(st0, st2)?,
+        21 => a.fmul_2(st2, st0)?,
+        22 => { a.fild(i16m)?; a.faddp(st1, st0)? }
+        23 => {
+            // 64-bit integer round trip (as _ftol does)
+            a.fistp(qword_ptr(ebp + 0x190))?;
+            a.fild(qword_ptr(ebp + 0x190))?
+        }
+        24 => { a.fst(qword_ptr(ebp + 0x1a0))?; a.fst(dword_ptr(ebp + 0x1a8))? }
+        // (transcendentals go through runtime helpers, which this harness stubs out)
+        _ => { a.fldln2()?; a.fmulp(st1, st0)? }
+    }
+    a.fstp(qword_ptr(ebp + 0x110))?;
+    a.fstp(qword_ptr(ebp + 0x118))?;
+    a.fstp(qword_ptr(ebp + 0x120))
+}
+
+/// Integer forms compilers use that the other generators do not produce.
+fn g_misc(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    match r.below(16) {
+        0 => a.movsx(r.pick(&R16), r.pick(&R8)),
+        1 => a.movzx(r.pick(&R16), m8(r)),
+        2 => a.imul(r.pick(&R8)),
+        3 => a.imul(m8(r)),
+        4 => a.xchg(m8(r), r.pick(&R8)),
+        5 => a.bt(r.pick(&R32), r.below(32)),
+        6 => a.btr(m32(r), r.below(32)),
+        7 => a.bts(r.pick(&R32), r.below(32)),
+        8 => a.shr(word_ptr(ebp + r.below(0x80) as i32), r.below(17)),
+        9 => a.test(m16(r), r.pick(&R16)),
+        10 => a.test(m8(r), r.below(256) as i32),
+        11 => a.test(al, r.below(256) as i32),
+        12 => a.xor(r.pick(&R16), m16(r)),
+        13 => a.cmp(r.pick(&R8), m8(r)),
+        14 => a.mov(r.pick(&R16), m16(r)),
+        _ => a.sbb(r.pick(&R8), m8(r)),
+    }
+}
+
+/// x87 with a deep register stack: five values, then st(i) operands as
+/// compilers emit them for matrix and interpolation code.
+fn g_fpu_deep(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    let sti = |i: u32| [st0, st1, st2, st3, st4, st5, st6, st7][i as usize];
+    for _ in 0..5 {
+        a.fld(fpu_m64(r))?;
+    }
+    for _ in 0..4 {
+        let i = 1 + r.below(4);
+        match r.below(13) {
+            0 => a.fadd_2(st0, sti(i))?,
+            1 => a.fadd_2(sti(i), st0)?,
+            2 => a.fmul_2(st0, sti(i))?,
+            3 => a.fsub_2(sti(i), st0)?,
+            4 => a.fsubr_2(st0, sti(i))?,
+            5 => a.fdivr_2(sti(i), st0)?,
+            6 => a.fxch(st0, sti(i))?,
+            7 => {
+                a.fld(sti(i))?;
+                a.faddp(sti(1 + r.below(4)), st0)?
+            }
+            8 => a.fst(sti(i))?,
+            9 => {
+                a.fld(sti(i))?;
+                a.fstp(sti(1 + r.below(4)))?
+            }
+            10 => {
+                a.fld1()?;
+                a.fsubrp(sti(1 + r.below(4)), st0)?
+            }
+            11 => {
+                a.fld(sti(i))?;
+                a.fmulp(sti(1 + r.below(4)), st0)?
+            }
+            _ => a.fdiv_2(st0, sti(i))?,
+        }
+    }
+    for k in 0..5 {
+        a.fstp(qword_ptr(ebp + 0x140 + 8 * k))?;
+    }
+    Ok(())
+}
+
 const GENS: &[(&str, Gen)] = &[
+    ("fpumem", g_fpu_mem), ("misc", g_misc),
     ("add", g_add), ("or", g_or), ("adc", g_adc), ("sbb", g_sbb), ("and", g_and), ("sub", g_sub), ("xor", g_xor),
     ("cmp", g_cmp), ("test", g_test), ("inc", g_inc), ("dec", g_dec), ("neg", g_neg), ("not", g_not),
     ("shl", g_shl), ("shr", g_shr), ("sar", g_sar), ("rol", g_rol), ("ror", g_ror), ("rcl", g_rcl), ("rcr", g_rcr),
     ("shld", g_shld), ("mul", g_mul), ("div", g_div), ("move", g_move), ("cc", g_cc), ("jcc", g_jcc),
     ("loop", g_loop), ("bits", g_bits), ("flags", g_flags), ("stack", g_stack), ("string", g_string), ("fpu", g_fpu),
+    ("fpudeep", g_fpu_deep),
 ];
 
 // ------------------------------------------------------------- execution ---
@@ -584,6 +721,20 @@ fn main() {
     let n: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(2000);
     let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0x1234_5678);
     let only: Option<&str> = args.get(3).map(|s| s.as_str());
+    if args.get(1).map(|s| s.as_str()) == Some("codes") {
+        // the instruction forms the generators produce
+        let mut rng = Rng(7);
+        let mut set = std::collections::BTreeSet::new();
+        for _ in 0..20000 {
+            let (case, _) = make_case(&mut rng, GENS, 3);
+            let mut d = iced_x86::Decoder::with_ip(32, &case.code, CODE as u64, iced_x86::DecoderOptions::NONE);
+            for i in d.iter() {
+                set.insert(format!("{:?}", i.code()));
+            }
+        }
+        println!("{}", set.into_iter().collect::<Vec<_>>().join(" "));
+        return;
+    }
     let gens: Vec<(&'static str, Gen)> = GENS.iter().copied().filter(|(name, _)| only.is_none_or(|o| o.split(',').any(|x| x == *name))).collect();
     let jit = Jit::new();
     let mut rng = Rng(seed | 1);
@@ -628,7 +779,9 @@ fn main() {
         }
         for (k, (x, y)) in expect.data[..DATA_SIZE as usize].iter().zip(&got.data[..DATA_SIZE as usize]).enumerate() {
             if x != y {
-                diffs.push(format!("data+{k:#x}: expected {x:02x} got {y:02x}"));
+                let q = k & !7;
+                let f = |s: &State| f64::from_le_bytes(s.data[q..q + 8].try_into().unwrap());
+                diffs.push(format!("data+{k:#x}: expected {x:02x} got {y:02x} (as f64 at +{q:#x}: expected {:e} got {:e})", f(&expect), f(&got)));
                 break;
             }
         }

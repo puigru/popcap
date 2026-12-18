@@ -21,6 +21,16 @@ const F_LOOKUP: u32 = 0;
 const F_HELPER: u32 = 1;
 const F_YIELD: u32 = 2;
 const F_SELF: u32 = 3;
+/// Inline lookup-cache probe, defined after "f" when Options::lookup_cache is set.
+const F_LK: u32 = 4;
+
+/// Entries in the runtime's direct-mapped lookup cache (8 bytes each: addr, table index).
+pub const LOOKUP_CACHE_ENTRIES: u32 = 1 << 16;
+
+/// Slot of a guest address in the lookup cache (same hash in generated code and runtime).
+pub fn lookup_cache_slot(addr: u32) -> u32 {
+    (addr ^ (addr >> 16)) & (LOOKUP_CACHE_ENTRIES - 1)
+}
 
 /// Emit the imports/types shared by every generated module.
 pub fn module_prelude(m: &mut Module, types: &mut TypeSection) -> ImportSection {
@@ -52,16 +62,64 @@ pub fn emit_module(f: &Function, opts: &Options) -> Vec<u8> {
     let imp = module_prelude(&mut m, &mut types);
     let mut funcs = FunctionSection::new();
     funcs.function(TY_FN);
+    if opts.lookup_cache.is_some() {
+        funcs.function(TY_LOOKUP);
+    }
     let mut exports = ExportSection::new();
     exports.export("f", ExportKind::Func, F_SELF);
     let mut code = CodeSection::new();
     code.function(&Emitter::new(f, opts).emit());
+    if let Some(cache) = opts.lookup_cache {
+        code.function(&lookup_probe(cache));
+    }
     m.section(&types);
     m.section(&imp);
     m.section(&funcs);
     m.section(&exports);
     m.section(&code);
+    // name section: profilers show "x86_<guest address>"
+    let mut names = wasm_encoder::NameMap::new();
+    names.append(F_SELF, &format!("x86_{:08x}", f.entry));
+    if opts.lookup_cache.is_some() {
+        names.append(F_LK, "lookup_probe");
+    }
+    let mut ns = wasm_encoder::NameSection::new();
+    ns.functions(&names);
+    m.section(&ns);
     m.finish()
+}
+
+/// (addr) -> table index: probe the runtime's direct-mapped cache inline and
+/// only call the runtime's lookup on a miss.
+fn lookup_probe(cache: u32) -> WFunc {
+    let mut f = WFunc::new([(1, ValType::I32)]);
+    let c = cache as u64;
+    for ins in [
+        I::LocalGet(0),
+        I::LocalGet(0),
+        I::I32Const(16),
+        I::I32ShrU,
+        I::I32Xor,
+        I::I32Const((LOOKUP_CACHE_ENTRIES - 1) as i32),
+        I::I32And,
+        I::I32Const(3),
+        I::I32Shl,
+        I::LocalTee(1),
+        I::I32Load(mem(c, 2)),
+        I::LocalGet(0),
+        I::I32Eq,
+        I::If(BlockType::Result(ValType::I32)),
+        I::LocalGet(1),
+        I::I32Load(mem(c + 4, 2)),
+        I::Else,
+        I::LocalGet(0),
+        I::Call(F_LOOKUP),
+        I::End,
+        I::End,
+    ] {
+        f.instruction(&ins);
+    }
+    f
 }
 
 fn mem(offset: u64, align: u32) -> MemArg {
@@ -92,6 +150,14 @@ struct Emitter<'a> {
 const CPU: u32 = 0;
 
 impl<'a> Emitter<'a> {
+    /// function to call for address -> table index
+    fn lk(&self) -> u32 {
+        if self.opts.lookup_cache.is_some() {
+            F_LK
+        } else {
+            F_LOOKUP
+        }
+    }
     fn new(f: &'a Function, opts: &'a Options) -> Self {
         let (live_in, _) = opt::liveness(f);
         let mut modified: Live = 0;
@@ -261,7 +327,7 @@ impl<'a> Emitter<'a> {
         self.store_all();
         self.e(I::LocalGet(CPU));
         self.e(I::I32Const(a as i32));
-        self.e(I::Call(F_LOOKUP));
+        self.e(I::Call(self.lk()));
         self.e(I::ReturnCallIndirect { type_index: TY_FN, table_index: 0 });
     }
 
@@ -409,7 +475,7 @@ impl<'a> Emitter<'a> {
                     CallTarget::Direct(a) => self.e(I::I32Const(*a as i32)),
                     CallTarget::Indirect(v) => self.get(*v),
                 }
-                self.e(I::Call(F_LOOKUP));
+                self.e(I::Call(self.lk()));
                 self.e(I::CallIndirect { type_index: TY_FN, table_index: 0 });
                 self.e(I::LocalSet(self.tmp));
                 // the callee may have changed any register; flags only matter for asm helpers
@@ -445,7 +511,7 @@ impl<'a> Emitter<'a> {
                 self.store_all();
                 self.e(I::LocalGet(CPU));
                 self.get(*v);
-                self.e(I::Call(F_LOOKUP));
+                self.e(I::Call(self.lk()));
                 self.e(I::ReturnCallIndirect { type_index: TY_FN, table_index: 0 });
             }
         }
@@ -636,7 +702,7 @@ impl<'a> Emitter<'a> {
                 self.e(I::LocalSet(self.tmp));
                 self.e(I::LocalGet(CPU));
                 self.e(I::LocalGet(self.tmp));
-                self.e(I::Call(F_LOOKUP));
+                self.e(I::Call(self.lk()));
                 self.e(I::ReturnCallIndirect { type_index: TY_FN, table_index: 0 });
                 self.e(I::End);
             }
@@ -677,7 +743,7 @@ impl<'a> Emitter<'a> {
         self.store_state(opt::ALL);
         self.e(I::LocalGet(CPU));
         self.e(I::I32Const(next as i32));
-        self.e(I::Call(F_LOOKUP));
+        self.e(I::Call(self.lk()));
         self.e(I::ReturnCallIndirect { type_index: TY_FN, table_index: 0 });
         self.e(I::End);
         self.e(I::End);

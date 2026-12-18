@@ -138,6 +138,34 @@ pub fn lookup_api(dll: &str, name: &str) -> Option<ApiDef> {
     registry().map.get(&(normalise_dll(dll), name.to_string())).copied()
 }
 
+/// x86 implementations of APIs that only touch the TEB.  They are called
+/// millions of times (the CRT's per-thread data goes through TlsGetValue and
+/// Get/SetLastError), so a host round trip per call would dominate; as guest
+/// code they are recompiled and run at native speed.
+/// TEB layout: LastErrorValue at fs:[0x34], TlsSlots[64] at fs:[0xE10].
+pub fn native_stub(dll: &str, name: &str) -> Option<&'static [u8]> {
+    if dll != "KERNEL32.DLL" {
+        return None;
+    }
+    Some(match name {
+        // mov eax, fs:[0x34]; ret
+        "GetLastError" => &[0x64, 0xA1, 0x34, 0, 0, 0, 0xC3],
+        // mov eax, [esp+4]; mov fs:[0x34], eax; ret 4
+        "SetLastError" => &[0x8B, 0x44, 0x24, 0x04, 0x64, 0xA3, 0x34, 0, 0, 0, 0xC2, 0x04, 0x00],
+        // mov eax, [esp+4]; and eax, 63; mov eax, fs:[eax*4+0xE10]; mov dword fs:[0x34], 0; ret 4
+        "TlsGetValue" => &[
+            0x8B, 0x44, 0x24, 0x04, 0x83, 0xE0, 0x3F, 0x64, 0x8B, 0x04, 0x85, 0x10, 0x0E, 0, 0, 0x64, 0xC7, 0x05, 0x34, 0, 0, 0, 0, 0, 0,
+            0, 0xC2, 0x04, 0x00,
+        ],
+        // mov eax, [esp+4]; and eax, 63; mov ecx, [esp+8]; mov fs:[eax*4+0xE10], ecx; mov eax, 1; ret 8
+        "TlsSetValue" => &[
+            0x8B, 0x44, 0x24, 0x04, 0x83, 0xE0, 0x3F, 0x8B, 0x4C, 0x24, 0x08, 0x64, 0x89, 0x0C, 0x85, 0x10, 0x0E, 0, 0, 0xB8, 1, 0, 0, 0,
+            0xC2, 0x08, 0x00,
+        ],
+        _ => return None,
+    })
+}
+
 /// DLLs emulated by the runtime (LoadLibrary succeeds without a file).
 pub fn is_emulated_dll(dll: &str) -> bool {
     registry().has(&normalise_dll(dll))

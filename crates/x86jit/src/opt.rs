@@ -62,12 +62,14 @@ pub fn implicit(inst: &Inst) -> (Live, Live) {
 
 /// State that must be valid when control leaves through this terminator.
 /// "flag_return": this function returns results in the flags (hand-written asm).
-pub fn exit_live(term: &Term, flag_return: bool) -> Live {
+pub fn exit_live(term: &Term, f: &Function) -> Live {
     match term {
+        // the callee reads the flags we leave behind
+        Term::Call { target: CallTarget::Direct(t), .. } if f.flag_entry_calls.contains(t) => ALL,
         // calls and returns follow the C calling convention: flags are not preserved
         Term::Call { .. } => ALL_REGS,
         Term::Return(_) => {
-            if flag_return {
+            if f.flag_return {
                 ALL
             } else {
                 ALL_REGS
@@ -96,7 +98,7 @@ pub fn liveness(f: &Function) -> (BTreeMap<u32, Live>, BTreeMap<u32, Live>) {
             gen |= u & !kill;
             kill |= d;
         }
-        gen |= exit_live(&b.term, f.flag_return) & !kill;
+        gen |= exit_live(&b.term, f) & !kill;
         kill |= term_defs(&b.term);
         gen_kill.insert(a, (gen, kill));
     }
@@ -128,9 +130,10 @@ pub fn liveness(f: &Function) -> (BTreeMap<u32, Live>, BTreeMap<u32, Live>) {
 /// Remove SetReg/SetFlag whose value is overwritten or dead, then dead values.
 pub fn optimize(f: &mut Function) {
     let (_, live_out) = liveness(f);
+    let exits: BTreeMap<u32, Live> = f.blocks.iter().map(|(&a, b)| (a, exit_live(&b.term, f))).collect();
     for (a, b) in f.blocks.iter_mut() {
         // state needed just before the terminator executes
-        let mut live = (live_out[a] & !term_defs(&b.term)) | exit_live(&b.term, f.flag_return);
+        let mut live = (live_out[a] & !term_defs(&b.term)) | exits[a];
         let mut keep = vec![true; b.insts.len()];
         for (i, inst) in b.insts.iter().enumerate().rev() {
             match inst {
@@ -164,6 +167,12 @@ pub fn flag_return_targets(f: &Function) -> Vec<u32> {
         }
         for v in Function::term_uses(&b.term) {
             let _ = v;
+        }
+        if let Term::Call { target: CallTarget::Direct(t), .. } = &b.term {
+            // calling a function that reads the incoming flags is a real read
+            if f.flag_entry_calls.contains(t) {
+                g |= ALL_FLAGS_MASK & !kill;
+            }
         }
         if matches!(b.term, Term::Call { .. }) {
             kill |= ALL;
