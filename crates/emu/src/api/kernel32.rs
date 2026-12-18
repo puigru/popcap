@@ -1441,6 +1441,11 @@ fn create_file(e: &mut Emu, path: &str, access: u32, disposition: u32) -> Ret {
 }
 
 fn find_next(e: &mut Emu, h: u32, out: u32) -> bool {
+    find_next_ex(e, h, out, false)
+}
+
+/// Fill WIN32_FIND_DATAA, or WIN32_FIND_DATAW (wide = true: UTF-16 names).
+pub fn find_next_ex(e: &mut Emu, h: u32, out: u32, wide: bool) -> bool {
     let Some(Object::Find(st)) = e.objects.get(h) else { return false };
     if st.next >= st.entries.len() {
         set_last_error(e, ERROR_NO_MORE_FILES);
@@ -1448,12 +1453,53 @@ fn find_next(e: &mut Emu, h: u32, out: u32) -> bool {
     }
     let (name, dir, size) = st.entries[st.next].clone();
     st.next += 1;
-    e.g.fill(out, 320, 0);
+    e.g.fill(out, if wide { 592 } else { 320 }, 0);
     e.g.w32(out, if dir { 0x10 } else { 0x20 });
     e.g.w32(out + 28, (size >> 32) as u32);
     e.g.w32(out + 32, size as u32);
-    e.g.put_cstr(out + 44, &name, 260);
+    if wide {
+        e.g.put_wstr(out + 44, &name, 260);
+    } else {
+        e.g.put_cstr(out + 44, &name, 260);
+    }
     true
+}
+
+/// FindFirstFile with an already decoded pattern.
+pub fn find_first(e: &mut Emu, pattern: &str, out: u32, wide: bool) -> Ret {
+    let entries = e.vfs.find(pattern);
+    if entries.is_empty() {
+        set_last_error(e, ERROR_FILE_NOT_FOUND);
+        return Ret::V(INVALID_HANDLE);
+    }
+    let h = e.objects.add(Object::Find(FindState { entries, next: 0 }));
+    find_next_ex(e, h, out, wide);
+    Ret::V(h)
+}
+
+/// MsgWaitForMultipleObjects: objects as WaitForMultipleObjects, plus
+/// WAIT_OBJECT_0 + n when the thread has queued messages.
+pub fn msg_wait(e: &mut Emu, hs: &[u32], all: bool, ms: u32) -> Ret {
+    if !e.thread().messages.is_empty() {
+        clear_deadline(e);
+        return Ret::V(hs.len() as u32);
+    }
+    match wait_objects(e, hs, all, 0) {
+        Ret::V(WAIT_TIMEOUT) => {}
+        other => return other,
+    }
+    if ms == 0 {
+        return Ret::V(WAIT_TIMEOUT);
+    }
+    let dl = deadline(e, ms);
+    let t = now(e);
+    if dl.is_some_and(|d| t >= d) {
+        clear_deadline(e);
+        return Ret::V(WAIT_TIMEOUT);
+    }
+    // wake on a message, or poll the objects every few milliseconds
+    let poll = t + 4.0;
+    Ret::Block(Wait::Message(Some(dl.map_or(poll, |d| d.min(poll)))))
 }
 
 fn get_module_handle(e: &mut Emu, name: String, ptr: u32) -> Ret {

@@ -2,7 +2,7 @@
 //! across the PopCap catalog: string helpers, single-instance checks, window
 //! lookups and CRT exit registration.
 
-use super::{set_last_error, Object, Registry, Ret};
+use super::{set_last_error, Args, Object, Registry, Ret};
 use crate::api::kernel32::create_thread;
 use crate::process::Emu;
 
@@ -323,6 +323,335 @@ pub fn register(r: &mut Registry) {
     });
 }
 
+/// Copy file "src" to "dst" in the VFS (and persist it like a written file).
+fn copy_file(e: &mut Emu, src: &str, dst: &str, fail_if_exists: bool, remove_src: bool) -> Ret {
+    let k = e.vfs.file_key(src);
+    let Some(data) = e.vfs.data(&k).cloned() else {
+        set_last_error(e, ERROR_FILE_NOT_FOUND);
+        return Ret::V(0);
+    };
+    if fail_if_exists && e.vfs.exists_file(dst) {
+        set_last_error(e, 80); // ERROR_FILE_EXISTS
+        return Ret::V(0);
+    }
+    let key = e.vfs.create(dst, true);
+    if let Some(d) = e.vfs.data_mut(&key) {
+        *d = data.clone();
+    }
+    let full = e.vfs.resolve(dst);
+    e.host.persist(&full, &data);
+    if remove_src {
+        e.vfs.remove(src);
+        let rs = e.vfs.resolve(src);
+        e.host.persist(&rs, &[]);
+    }
+    Ret::V(1)
+}
+
+/// FormatMessage text for FORMAT_MESSAGE_FROM_SYSTEM codes.
+fn system_message(code: u32) -> String {
+    let s = match code {
+        0 => "The operation completed successfully.".to_string(),
+        2 => "The system cannot find the file specified.".to_string(),
+        3 => "The system cannot find the path specified.".to_string(),
+        5 => "Access is denied.".to_string(),
+        _ => format!("Error {code}."),
+    };
+    s + "\r\n"
+}
+
+/// FormatMessage(flags, source, id, lang, buffer, size, args): system messages
+/// and FORMAT_MESSAGE_FROM_STRING without inserts.
+fn format_message(e: &mut Emu, a: &Args, wide: bool) -> Ret {
+    let flags = a.get(0);
+    let text = if flags & 0x1000 != 0 {
+        system_message(a.get(2))
+    } else if flags & 0x400 != 0 {
+        if wide { e.g.wstr(a.get(1)) } else { e.g.cstr(a.get(1)) }
+    } else {
+        format!("Message {}.\r\n", a.get(2))
+    };
+    let n = if wide { text.encode_utf16().count() } else { text.len() } as u32;
+    let unit = if wide { 2 } else { 1 };
+    let buf = if flags & 0x100 != 0 {
+        // FORMAT_MESSAGE_ALLOCATE_BUFFER: allocated, pointer stored at lpBuffer
+        let p = e.alloc((n + 1) * unit);
+        e.g.w32(a.get(4), p);
+        p
+    } else {
+        if n + 1 > a.get(5) {
+            set_last_error(e, 122); // ERROR_INSUFFICIENT_BUFFER
+            return Ret::V(0);
+        }
+        a.get(4)
+    };
+    if wide {
+        e.g.put_wstr(buf, &text, n + 1);
+    } else {
+        e.g.put_cstr(buf, &text, n + 1);
+    }
+    Ret::V(n)
+}
+
+fn register_batch2(r: &mut Registry) {
+    // ------------------------------------------------------------- kernel32
+    r.sync(K, "FindResourceExA", 4, |e, a| {
+        let base = if a.get(0) == 0 { e.image_base } else { a.get(0) };
+        match crate::pe::find_resource(e, base, a.get(1), a.get(2)) {
+            Some((addr, size)) => {
+                let h = e.alloc(8);
+                e.g.w32(h, addr);
+                e.g.w32(h + 4, size);
+                Ret::V(h)
+            }
+            None => {
+                set_last_error(e, 1814);
+                Ret::V(0)
+            }
+        }
+    });
+    r.sync(K, "CopyFileA", 3, |e, a| {
+        let (s, d) = (e.g.cstr(a.get(0)), e.g.cstr(a.get(1)));
+        copy_file(e, &s, &d, a.get(2) != 0, false)
+    });
+    r.sync(K, "MoveFileA", 2, |e, a| {
+        let (s, d) = (e.g.cstr(a.get(0)), e.g.cstr(a.get(1)));
+        copy_file(e, &s, &d, true, true)
+    });
+    r.sync(K, "MoveFileExA", 3, |e, a| {
+        let (s, d) = (e.g.cstr(a.get(0)), e.g.cstr(a.get(1)));
+        if a.get(1) == 0 {
+            // delete (possibly "on reboot"): just delete now
+            return Ret::V(e.vfs.remove(&s) as u32);
+        }
+        copy_file(e, &s, &d, a.get(2) & 1 == 0, true)
+    });
+    r.sync(K, "GetTempFileNameA", 4, |e, a| {
+        let dir = e.g.cstr(a.get(0));
+        let pre: String = e.g.cstr(a.get(1)).chars().take(3).collect();
+        let n = if a.get(2) != 0 { a.get(2) } else { 1 + (e.host.now_ms() as u32 & 0xFFF) };
+        let name = format!("{}\\{pre}{n:X}.tmp", dir.trim_end_matches('\\'));
+        e.g.put_cstr(a.get(3), &name, 260);
+        Ret::V(n)
+    });
+    // no environment variables are set
+    for name in ["GetEnvironmentVariableA", "GetEnvironmentVariableW"] {
+        r.sync(K, name, 3, |e, _| {
+            set_last_error(e, 203); // ERROR_ENVVAR_NOT_FOUND
+            Ret::V(0)
+        });
+    }
+    r.sync(K, "ExpandEnvironmentStringsA", 3, |e, a| {
+        let s = e.g.cstr(a.get(0));
+        if a.get(1) != 0 && a.get(2) > s.len() as u32 {
+            e.g.put_cstr(a.get(1), &s, a.get(2));
+        }
+        Ret::V(s.len() as u32 + 1)
+    });
+    r.sync(K, "ExpandEnvironmentStringsW", 3, |e, a| {
+        let s = e.g.wstr(a.get(0));
+        let n = s.encode_utf16().count() as u32;
+        if a.get(1) != 0 && a.get(2) > n {
+            e.g.put_wstr(a.get(1), &s, a.get(2));
+        }
+        Ret::V(n + 1)
+    });
+    r.sync(K, "FormatMessageA", 7, |e, a| format_message(e, a, false));
+    r.sync(K, "FormatMessageW", 7, |e, a| format_message(e, a, true));
+    r.sync(K, "IsDBCSLeadByte", 1, |_, _| Ret::V(0));
+    r.sync(K, "IsDBCSLeadByteEx", 2, |_, _| Ret::V(0));
+    r.sync(K, "IsBadCodePtr", 1, |e, a| Ret::V(!e.is_executable(a.get(0)) as u32));
+    r.sync(K, "TerminateThread", 2, |e, a| {
+        let tid = match e.objects.get(a.get(0)) {
+            Some(Object::Thread(t)) => *t,
+            _ => return Ret::V(0),
+        };
+        if let Some(t) = e.threads.get_mut(&tid) {
+            t.exited = Some(a.get(1));
+        }
+        Ret::V(1)
+    });
+    r.sync(K, "SetConsoleCtrlHandler", 2, |_, _| Ret::V(1));
+    r.sync(K, "SetPriorityClass", 2, |_, _| Ret::V(1));
+    r.sync(K, "GetPriorityClass", 1, |_, _| Ret::V(0x20)); // NORMAL_PRIORITY_CLASS
+    r.sync(K, "Beep", 2, |_, _| Ret::V(1));
+    r.sync(K, "DebugBreak", 0, |e, _| {
+        e.log("DebugBreak ignored");
+        Ret::V(0)
+    });
+    r.sync(K, "FatalAppExitA", 2, |e, a| {
+        let m = e.g.cstr(a.get(1));
+        e.stop(format!("FatalAppExit: {m}"));
+        Ret::V(0)
+    });
+    r.sync(K, "GlobalSize", 1, |e, a| Ret::V(e.heap.size(a.get(0)).unwrap_or(0)));
+    r.sync(K, "GetNumberFormatA", 6, |e, a| {
+        let s = e.g.cstr(a.get(2));
+        if a.get(5) == 0 {
+            return Ret::V(s.len() as u32 + 1);
+        }
+        e.g.put_cstr(a.get(4), &s, a.get(5));
+        Ret::V(s.len() as u32 + 1)
+    });
+    r.sync(K, "GetDiskFreeSpaceA", 5, |e, a| {
+        for (i, v) in [8u32, 512, 0x10_0000, 0x20_0000].iter().enumerate() {
+            if a.get(i + 1) != 0 {
+                e.g.w32(a.get(i + 1), *v);
+            }
+        }
+        Ret::V(1)
+    });
+    r.sync(K, "GetComputerNameA", 2, |e, a| {
+        let cap = e.g.u32(a.get(1));
+        e.g.put_cstr(a.get(0), "WEBPLAYER", cap);
+        e.g.w32(a.get(1), 9);
+        Ret::V(1)
+    });
+    r.sync(K, "CreateProcessA", 10, |e, _| {
+        set_last_error(e, 2);
+        Ret::V(0)
+    });
+    r.sync(K, "GetExitCodeProcess", 2, |e, a| {
+        e.g.w32(a.get(1), 0);
+        Ret::V(1)
+    });
+    r.sync("ADVAPI32.DLL", "GetUserNameA", 2, |e, a| {
+        let cap = e.g.u32(a.get(1));
+        e.g.put_cstr(a.get(0), "Player", cap);
+        e.g.w32(a.get(1), 7);
+        Ret::V(1)
+    });
+    // --------------------------------------------------------------- user32
+    r.sync(U, "UnregisterClassA", 2, |e, a| {
+        let n = if a.get(0) < 0x10000 { format!("#{}", a.get(0)) } else { e.g.cstr(a.get(0)) };
+        Ret::V(e.user.classes.remove(&n.to_lowercase()).is_some() as u32)
+    });
+    r.sync(U, "MsgWaitForMultipleObjects", 5, |e, a| {
+        let hs: Vec<u32> = (0..a.get(0)).map(|i| e.g.u32(a.get(1) + 4 * i)).collect();
+        super::kernel32::msg_wait(e, &hs, a.get(2) != 0, a.get(3))
+    });
+    r.sync(U, "MsgWaitForMultipleObjectsEx", 5, |e, a| {
+        let hs: Vec<u32> = (0..a.get(0)).map(|i| e.g.u32(a.get(1) + 4 * i)).collect();
+        super::kernel32::msg_wait(e, &hs, a.get(4) & 1 != 0, a.get(2))
+    });
+    r.sync(U, "GetKeyboardState", 1, |e, a| {
+        let bytes: Vec<u8> = e.user.keys.iter().map(|&k| if k { 0x80 } else { 0 }).collect();
+        e.g.write(a.get(0), &bytes[..256]);
+        Ret::V(1)
+    });
+    // MapVirtualKey: VK <-> scan code for the US layout (letters, digits, common keys)
+    fn map_vk(code: u32, ty: u32) -> u32 {
+        const SC: &[(u32, u32)] = &[
+            (0x1B, 1), (0x31, 2), (0x32, 3), (0x33, 4), (0x34, 5), (0x35, 6), (0x36, 7), (0x37, 8), (0x38, 9), (0x39, 10), (0x30, 11),
+            (0x08, 14), (0x09, 15), (0x51, 16), (0x57, 17), (0x45, 18), (0x52, 19), (0x54, 20), (0x59, 21), (0x55, 22), (0x49, 23),
+            (0x4F, 24), (0x50, 25), (0x0D, 28), (0x11, 29), (0x41, 30), (0x53, 31), (0x44, 32), (0x46, 33), (0x47, 34), (0x48, 35),
+            (0x4A, 36), (0x4B, 37), (0x4C, 38), (0x10, 42), (0x5A, 44), (0x58, 45), (0x43, 46), (0x56, 47), (0x42, 48), (0x4E, 49),
+            (0x4D, 50), (0x20, 57), (0x25, 75), (0x27, 77), (0x26, 72), (0x28, 80),
+        ];
+        match ty {
+            0 => SC.iter().find(|&&(v, _)| v == code).map_or(0, |&(_, s)| s),
+            1 | 3 => SC.iter().find(|&&(_, s)| s == code).map_or(0, |&(v, _)| v),
+            2 => match code {
+                0x30..=0x39 | 0x41..=0x5A | 0x20 | 0x08 | 0x09 | 0x0D | 0x1B => code,
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+    for name in ["MapVirtualKeyA", "MapVirtualKeyW"] {
+        r.sync(U, name, 2, |_, a| Ret::V(map_vk(a.get(0), a.get(1))));
+    }
+    for name in ["MapVirtualKeyExA", "MapVirtualKeyExW"] {
+        r.sync(U, name, 3, |_, a| Ret::V(map_vk(a.get(0), a.get(1))));
+    }
+    r.sync(U, "GetKeyboardLayout", 1, |_, _| Ret::V(0x0409_0409));
+    r.sync(U, "LoadKeyboardLayoutW", 2, |_, _| Ret::V(0x0409_0409));
+    r.sync(U, "LoadKeyboardLayoutA", 2, |_, _| Ret::V(0x0409_0409));
+    r.sync(U, "GetKeyboardLayoutNameW", 1, |e, a| {
+        e.g.put_wstr(a.get(0), "00000409", 9);
+        Ret::V(1)
+    });
+    r.sync(U, "GetKeyboardLayoutNameA", 1, |e, a| {
+        e.g.put_cstr(a.get(0), "00000409", 9);
+        Ret::V(1)
+    });
+    // ToAscii(Ex)/ToUnicode: printable keys only (the games also get WM_CHAR)
+    fn vk_char(vk: u32, keys: &[bool]) -> Option<u16> {
+        let shift = keys[0x10];
+        match vk {
+            0x41..=0x5A => Some(if shift { vk } else { vk + 32 } as u16),
+            0x30..=0x39 if !shift => Some(vk as u16),
+            0x20 | 0x0D | 0x08 => Some(vk as u16),
+            _ => None,
+        }
+    }
+    r.sync(U, "ToAsciiEx", 6, |e, a| match vk_char(a.get(0), &e.user.keys) {
+        Some(c) => {
+            e.g.w16(a.get(3), c);
+            Ret::V(1)
+        }
+        None => Ret::V(0),
+    });
+    r.sync(U, "ToAscii", 5, |e, a| match vk_char(a.get(0), &e.user.keys) {
+        Some(c) => {
+            e.g.w16(a.get(3), c);
+            Ret::V(1)
+        }
+        None => Ret::V(0),
+    });
+    r.sync(U, "ToUnicode", 6, |e, a| match vk_char(a.get(0), &e.user.keys) {
+        Some(c) if a.get(4) > 0 => {
+            e.g.w16(a.get(3), c);
+            Ret::V(1)
+        }
+        _ => Ret::V(0),
+    });
+    r.sync(U, "ToUnicodeEx", 7, |e, a| match vk_char(a.get(0), &e.user.keys) {
+        Some(c) if a.get(4) > 0 => {
+            e.g.w16(a.get(3), c);
+            Ret::V(1)
+        }
+        _ => Ret::V(0),
+    });
+    r.sync(U, "PtInRect", 3, |e, a| {
+        let p = a.get(0);
+        let (l, t, rr, b) = (e.g.u32(p) as i32, e.g.u32(p + 4) as i32, e.g.u32(p + 8) as i32, e.g.u32(p + 12) as i32);
+        let (x, y) = (a.i(1), a.i(2));
+        Ret::V((x >= l && x < rr && y >= t && y < b) as u32)
+    });
+    r.sync(U, "CopyRect", 2, |e, a| {
+        let v = e.g.slice(a.get(1), 16).to_vec();
+        e.g.write(a.get(0), &v);
+        Ret::V(1)
+    });
+    // windows sit at the screen origin: client, window and screen coordinates coincide
+    r.sync(U, "MapWindowPoints", 4, |_, _| Ret::V(0));
+    r.sync(U, "GetCursor", 0, |e, _| Ret::V(e.user.cursor_handle));
+    r.sync(U, "DestroyIcon", 1, |_, _| Ret::V(1));
+    r.sync(U, "CreateIconFromResourceEx", 7, |_, _| Ret::V(0x0003_1000));
+    r.sync(U, "CreateIconFromResource", 4, |_, _| Ret::V(0x0003_1000));
+    r.sync(U, "DrawIcon", 4, |_, _| Ret::V(1));
+    r.sync(U, "CloseWindow", 1, |_, _| Ret::V(1));
+    r.sync(U, "OpenIcon", 1, |_, _| Ret::V(1));
+    r.sync(U, "MessageBeep", 1, |_, _| Ret::V(1));
+    r.sync(U, "IsWindowUnicode", 1, |_, _| Ret::V(0));
+    r.sync(U, "GetDlgCtrlID", 1, |_, _| Ret::V(0));
+    r.sync(U, "IsClipboardFormatAvailable", 1, |_, _| Ret::V(0));
+    r.sync(U, "EnumChildWindows", 3, |_, _| Ret::V(1));
+    r.sync(U, "GetClassNameA", 3, |e, a| {
+        let c = e.user.windows.get(&a.get(0)).map(|w| w.class.clone()).unwrap_or_default();
+        Ret::V(e.g.put_cstr(a.get(1), &c, a.get(2)))
+    });
+    r.sync(U, "GetClassLongA", 2, |_, _| Ret::V(0));
+    r.sync(U, "SetClassLongA", 3, |_, _| Ret::V(0));
+    // ---------------------------------------------------------------- winmm
+    const JOYERR_UNPLUGGED: u32 = 167;
+    for (name, n) in [("joyGetPosEx", 2), ("joyGetPos", 2), ("joyGetDevCapsA", 3), ("joyGetDevCapsW", 3)] {
+        r.sync(M, name, n, |_, _| Ret::V(JOYERR_UNPLUGGED));
+    }
+}
+
+
 /// SYSTEMTIME -> days since 1970 (proleptic Gregorian, as civil_from_days inverted).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
@@ -347,6 +676,7 @@ fn load_string(e: &Emu, module: u32, id: u32) -> Option<String> {
 }
 
 fn register_more(r: &mut Registry) {
+    register_batch2(r);
     // ---------------------------------------------- shell folders, version info
     const APPDATA: &str = "C:\\Documents and Settings\\All Users\\Application Data";
     for dll in ["SHELL32.DLL", "SHFOLDER.DLL"] {
