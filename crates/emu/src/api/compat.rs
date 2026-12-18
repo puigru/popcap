@@ -139,6 +139,12 @@ pub fn register(r: &mut Registry) {
     register_more(r);
     // -------------------------------------------------------------- kernel32
     r.sync(K, "DisableThreadLibraryCalls", 1, |_, _| Ret::V(1));
+    // LASTINPUTINFO { cbSize, dwTime }: the user is always active
+    r.sync(U, "GetLastInputInfo", 1, |e, a| {
+        let t = e.host.now_ms() as u64 as u32;
+        e.g.w32(a.get(0) + 4, t);
+        Ret::V(1)
+    });
     // one emulated CPU: every mask is 1
     r.sync(K, "SetThreadAffinityMask", 2, |_, _| Ret::V(1));
     r.sync(K, "SetProcessAffinityMask", 2, |_, _| Ret::V(1));
