@@ -73,6 +73,23 @@ impl WebHost {
 }
 
 impl Host for WebHost {
+    fn tier2_compile(&mut self, addr: u32, idx: u32, llvm_ir: &str) -> bool {
+        let cb = glue(|g| get(&g.callbacks, "tier2"));
+        match cb.dyn_ref::<Function>() {
+            Some(f) => f
+                .call3(&JsValue::NULL, &addr.into(), &idx.into(), &JsValue::from_str(llvm_ir))
+                .map(|r| r.is_truthy())
+                .unwrap_or(false),
+            None => false,
+        }
+    }
+    fn replace_function(&mut self, wasm: &[u8], idx: u32) -> Result<(), String> {
+        let exports = self.instantiate(wasm)?;
+        let names = Object::keys(exports.unchecked_ref());
+        let name = names.iter().filter_map(|n| n.as_string()).find(|n| n.starts_with("x86_")).ok_or("no x86_ export")?;
+        let f = get(&exports, &name);
+        glue(|g| g.table.set(idx, f.unchecked_ref()).map_err(|e| format!("table.set: {e:?}")))
+    }
     fn install_function(&mut self, wasm: &[u8]) -> Result<u32, String> {
         let exports = self.instantiate(wasm)?;
         self.add_to_table(&get(&exports, "f"))
@@ -313,6 +330,11 @@ pub fn rt_init(suspenders: JsValue, callbacks: JsValue) -> Result<(), JsValue> {
     Reflect::set(&rt, &"table".into(), &wasm_bindgen::function_table())?;
     let imports = Object::new();
     Reflect::set(&imports, &"rt".into(), &rt)?;
+    // tier-2 modules (wasm-ld output) import the same memory and table under these names
+    let env = Object::new();
+    Reflect::set(&env, &"memory".into(), &wasm_bindgen::memory())?;
+    Reflect::set(&env, &"__indirect_function_table".into(), &wasm_bindgen::function_table())?;
+    Reflect::set(&imports, &"env".into(), &env)?;
     let wasm_ns = get(&js_sys::global(), "WebAssembly");
     let promising: Function = get(&wasm_ns, "promising").dyn_into()?;
     let table: WebAssembly::Table = wasm_bindgen::function_table().dyn_into()?;
@@ -400,13 +422,17 @@ pub fn rt_stats() -> String {
             format!("\ncodes: {}", c.join(" "))
         };
         format!(
-            "functions compiled: {}, guest instructions: {}, wasm: {} KiB, compile time: {:.0} ms, API calls: {}, heap: {} KiB\ntop APIs: {}{}",
+            "functions compiled: {}, guest instructions: {}, wasm: {} KiB, compile time: {:.0} ms, API calls: {}, heap: {} KiB\ntier 2 (LLVM): {} requested, {} installed, {} failed, {:.0} ms compiling\ntop APIs: {}{}",
             s.functions,
             s.guest_insns,
             s.wasm_bytes / 1024,
             s.compile_ms,
             s.api_calls,
             e.heap.bytes_in_use / 1024,
+            s.tier2_requested,
+            s.tier2_installed,
+            s.tier2_failed,
+            s.tier2_ms,
             top.join(", "),
             codes
         )
@@ -454,6 +480,37 @@ pub fn rt_frame() {
         }
     });
     schedule(0.0);
+}
+
+/// Guest memory view for the embedding (e.g. to copy frames).
+/// Enable tier 2: functions whose hot counter reaches "threshold" (entries +
+/// loop iterations) are handed to the "tier2" callback as LLVM IR.
+#[wasm_bindgen]
+pub fn rt_enable_tier2(threshold: u32) {
+    with(|e| e.tier2_threshold = threshold);
+}
+
+/// The embedding finished a tier-2 compile (wasm empty = failed).
+#[wasm_bindgen]
+pub fn rt_tier2_done(addr: u32, module_bytes: &[u8], ms: f64) {
+    with(|e| e.install_tier2(addr, (!module_bytes.is_empty()).then_some(module_bytes), ms));
+}
+
+/// clang and wasm-ld arguments for tier-2 modules: { clang: [...], ld: [...] }.
+#[wasm_bindgen]
+pub fn tier2_toolchain() -> JsValue {
+    let o = Object::new();
+    let clang = Array::new();
+    for a in x86jit::llvm::CLANG_ARGS {
+        clang.push(&JsValue::from_str(a));
+    }
+    let ld = Array::new();
+    for a in x86jit::llvm::wasm_ld_args(&[]) {
+        ld.push(&JsValue::from_str(&a));
+    }
+    let _ = Reflect::set(&o, &"clang".into(), &clang);
+    let _ = Reflect::set(&o, &"ld".into(), &ld);
+    o.into()
 }
 
 /// Guest memory view for the embedding (e.g. to copy frames).

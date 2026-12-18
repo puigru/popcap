@@ -130,8 +130,10 @@ struct Emitter<'a> {
     f: &'a Function,
     opts: &'a Options,
     out: Vec<I<'static>>,
-    local_of: HashMap<V, u32>,
-    consts: HashMap<V, u32>,
+    /// IR value -> wasm local (values are dense indexes)
+    local_of: Vec<u32>,
+    /// IR value -> i32 constant it holds, if any
+    consts: Vec<Option<u32>>,
     index: BTreeMap<u32, u32>,
     n: u32,
     reg_local: u32,
@@ -161,12 +163,13 @@ impl<'a> Emitter<'a> {
     fn new(f: &'a Function, opts: &'a Options) -> Self {
         let (live_in, _) = opt::liveness(f);
         let mut modified: Live = 0;
-        let mut consts = HashMap::new();
+        let nv = f.types.len();
+        let mut consts = vec![None; nv];
         for b in f.blocks.values() {
             for i in &b.insts {
                 modified |= opt::implicit(i).1;
                 if let Inst::I32(v, c) = i {
-                    consts.insert(*v, *c);
+                    consts[v.0 as usize] = Some(*c);
                 }
             }
         }
@@ -179,21 +182,22 @@ impl<'a> Emitter<'a> {
         let tmp64 = tmp + 6;
         // IR values never outlive their block: number them per block and reuse
         // a slot as soon as its value is dead (linear scan per value type).
-        let mut slot_of: HashMap<V, (usize, u32)> = HashMap::new();
+        let mut slot_of: Vec<(usize, u32)> = vec![(0, 0); nv];
         let mut max_slots = [0u32; 3];
+        let mut last_use: Vec<usize> = vec![usize::MAX; nv];
         for b in f.blocks.values() {
-            let mut last_use: HashMap<V, usize> = HashMap::new();
             for (k, i) in b.insts.iter().enumerate() {
                 for u in i.uses() {
-                    last_use.insert(u, k);
+                    last_use[u.0 as usize] = k;
                 }
             }
             for u in Function::term_uses(&b.term) {
-                last_use.insert(u, b.insts.len());
+                last_use[u.0 as usize] = b.insts.len();
             }
             let mut free: [Vec<u32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
             let mut used = [0u32; 3];
-            let mut expiring: HashMap<usize, Vec<(usize, u32)>> = HashMap::new();
+            // slots released after instruction k
+            let mut expiring: Vec<Vec<(usize, u32)>> = vec![Vec::new(); b.insts.len() + 1];
             for (k, i) in b.insts.iter().enumerate() {
                 // operands whose last use is this instruction can be recycled after it
                 if let Some(d) = i.def() {
@@ -206,14 +210,13 @@ impl<'a> Emitter<'a> {
                         used[t] += 1;
                         used[t] - 1
                     });
-                    slot_of.insert(d, (t, s));
-                    let end = last_use.get(&d).copied().unwrap_or(k);
-                    expiring.entry(end.max(k)).or_default().push((t, s));
+                    slot_of[d.0 as usize] = (t, s);
+                    let lu = last_use[d.0 as usize];
+                    let end = if lu == usize::MAX { k } else { lu.max(k) };
+                    expiring[end].push((t, s));
                 }
-                if let Some(list) = expiring.remove(&k) {
-                    for (t, s) in list {
-                        free[t].push(s);
-                    }
+                for (t, s) in std::mem::take(&mut expiring[k]) {
+                    free[t].push(s);
                 }
             }
             for t in 0..3 {
@@ -230,7 +233,7 @@ impl<'a> Emitter<'a> {
         let f64_start = i64_start + 2 + max_slots[1];
         let tmp64 = i64_start;
         let base = [i32_values, i64_start + 2, f64_start];
-        let local_of: HashMap<V, u32> = slot_of.into_iter().map(|(v, (t, s))| (v, base[t] + s)).collect();
+        let local_of: Vec<u32> = slot_of.into_iter().map(|(t, s)| base[t] + s).collect();
         Emitter {
             f,
             opts,
@@ -256,11 +259,11 @@ impl<'a> Emitter<'a> {
         self.out.push(i);
     }
     fn get(&mut self, v: V) {
-        let l = self.local_of[&v];
+        let l = self.local_of[v.0 as usize];
         self.e(I::LocalGet(l));
     }
     fn set(&mut self, v: V) {
-        let l = self.local_of[&v];
+        let l = self.local_of[v.0 as usize];
         self.e(I::LocalSet(l));
     }
     fn reg(&self, r: u8) -> u32 {
@@ -334,7 +337,7 @@ impl<'a> Emitter<'a> {
     fn guest_mem(&mut self, addr: V, off: u32) -> MemArg {
         // constant addresses fold into the offset
         let base = self.opts.guest_base as u64 + off as u64;
-        if let Some(&c) = self.consts.get(&addr) {
+        if let Some(c) = self.consts[addr.0 as usize] {
             self.e(I::I32Const(0));
             return mem(base + c as u64, 0);
         }
@@ -346,8 +349,8 @@ impl<'a> Emitter<'a> {
             Space::Guest => self.guest_mem(addr, off),
             Space::Cpu => {
                 self.e(I::LocalGet(CPU));
-                match self.consts.get(&addr) {
-                    Some(&c) => mem(off as u64 + c as u64, 0),
+                match self.consts[addr.0 as usize] {
+                    Some(c) => mem(off as u64 + c as u64, 0),
                     None => {
                         self.get(addr);
                         self.e(I::I32Add);
@@ -359,6 +362,8 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit(mut self) -> WFunc {
+        // hot counter (before any state is loaded: the helper sees a consistent CPU block)
+        self.count_hot();
         let entry_live = self.live_in[&self.f.entry];
         self.load_state(entry_live);
         let entry_idx = self.index[&self.f.entry];
@@ -404,6 +409,8 @@ impl<'a> Emitter<'a> {
     }
 
     fn budget(&mut self, n: u32) {
+        // a loop iteration also counts towards tiering up (the helper only queues work)
+        self.count_hot();
         // cpu.budget -= n; if (budget < 0) yield_(cpu)
         self.e(I::LocalGet(CPU));
         self.e(I::LocalGet(CPU));
@@ -418,6 +425,28 @@ impl<'a> Emitter<'a> {
         self.e(I::If(BlockType::Empty));
         self.e(I::LocalGet(CPU));
         self.e(I::Call(F_YIELD));
+        self.e(I::End);
+    }
+
+    /// counter -= 1; if counter == 0: helper(TIER_UP, entry)
+    fn count_hot(&mut self) {
+        let Some(at) = self.opts.tier_counter else { return };
+        self.e(I::I32Const(0));
+        self.e(I::I32Const(0));
+        self.e(I::I32Load(mem(at as u64, 2)));
+        self.e(I::I32Const(1));
+        self.e(I::I32Sub);
+        self.e(I::LocalTee(self.tmp));
+        self.e(I::I32Store(mem(at as u64, 2)));
+        self.e(I::LocalGet(self.tmp));
+        self.e(I::I32Eqz);
+        self.e(I::If(BlockType::Empty));
+        self.e(I::LocalGet(CPU));
+        self.e(I::I32Const(abi::helper::TIER_UP));
+        self.e(I::I32Const(self.f.entry as i32));
+        self.e(I::I32Const(0));
+        self.e(I::Call(F_HELPER));
+        self.e(I::Drop);
         self.e(I::End);
     }
 
@@ -470,6 +499,13 @@ impl<'a> Emitter<'a> {
             }
             Term::Call { target, ret } => {
                 self.store_regs();
+                if let CallTarget::Direct(a) = target {
+                    if self.f.flag_entry_calls.contains(a) {
+                        // the callee reads the flags we leave behind
+                        let m = (self.modified | (self.live_in[&self.f.entry] & opt::ALL_FLAGS_MASK)) & opt::ALL_FLAGS_MASK;
+                        self.store_state(m);
+                    }
+                }
                 self.e(I::LocalGet(CPU));
                 match target {
                     CallTarget::Direct(a) => self.e(I::I32Const(*a as i32)),

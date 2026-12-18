@@ -100,6 +100,8 @@ pub mod helper {
     /// self-modifying code: a = written address (or range start), b = range end (0 = single store);
     /// returns 1 if translations were invalidated
     pub const SMC: i32 = 25;
+    /// tier-up request: a = function entry (its hot counter reached zero)
+    pub const TIER_UP: i32 = 26;
 }
 
 /// Special next-eip values returned by generated code.

@@ -203,6 +203,7 @@ async function launch(bytes, entry, report) {
     files: game.files,
     saves,
     trace: params.get('trace') ?? '',
+    tier2: params.get('tier2') !== '0',
     onLog: (s) => log(((performance.now() - t0) / 1000).toFixed(2).padStart(7) + ' ' + s),
     onPresent: (buffer, ptr, w, h, pitch) => {
       last = { buffer, ptr, w, h, pitch };
@@ -241,8 +242,10 @@ async function launch(bytes, entry, report) {
     const now = performance.now();
     const fps = ((presents - lastPresents) * 1000) / (now - lastT);
     lastPresents = presents; lastT = now;
-    const fn = /functions compiled: (\d+)/.exec(runtime.stats())?.[1] ?? '?';
-    $('#player-status').textContent = fps.toFixed(0) + ' fps · ' + presenter.kind + ' · ' + fn + ' functions recompiled';
+    const st = runtime.stats();
+    const fn = /functions compiled: (\d+)/.exec(st)?.[1] ?? '?';
+    const t2 = /(\d+) installed/.exec(st)?.[1] ?? '0';
+    $('#player-status').textContent = fps.toFixed(0) + ' fps · ' + presenter.kind + ' · ' + fn + ' functions recompiled · ' + t2 + ' optimized by LLVM';
   }, 1000);
   bindInput(canvas, runtime, () => [frameW, frameH]);
 }

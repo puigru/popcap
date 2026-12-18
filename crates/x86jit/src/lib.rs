@@ -43,11 +43,23 @@ pub struct Options {
     pub lookup_cache: Option<u32>,
     /// Debug: skip the IR optimizer (dead flag/register elimination).
     pub no_opt: bool,
+    /// Host address of this function's hot counter: decremented at entry and
+    /// on loop back edges; reaching zero calls helper TIER_UP(entry) once.
+    pub tier_counter: Option<u32>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { guest_base: 0, max_blocks: 4096, trace_blocks: false, flag_return: false, smc_bitmap: None, lookup_cache: None, no_opt: false }
+        Options {
+            guest_base: 0,
+            max_blocks: 4096,
+            trace_blocks: false,
+            flag_return: false,
+            smc_bitmap: None,
+            lookup_cache: None,
+            no_opt: false,
+            tier_counter: None,
+        }
     }
 }
 

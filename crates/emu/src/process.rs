@@ -45,6 +45,14 @@ pub struct Emu {
     pub code: HashMap<u32, u32>,
     /// direct-mapped (addr, index) cache probed inline by generated code
     lookup_cache: Box<[u32]>,
+    /// per-function hot counters for tiering up (see x86jit::Options::tier_counter)
+    tier_counters: Box<[u32]>,
+    tier_next: usize,
+    /// tier 2 enabled (the embedding has a compiler) when > 0: the trigger count
+    pub tier2_threshold: u32,
+    /// entry -> table index of requested tier-2 compiles
+    tier2_pending: HashMap<u32, u32>,
+    tier2_done: HashSet<u32>,
     pub thunks: Vec<Thunk>,
     pub thunk_by_name: HashMap<(String, String), u32>,
     pending_thunks: Vec<u32>,
@@ -95,6 +103,11 @@ pub struct Stats {
     pub api_counts: HashMap<String, u64>,
     /// with trace "codes": instruction forms of every compiled function
     pub codes: HashMap<String, u64>,
+    /// tier 2 (LLVM): functions requested, installed, failed; compile time reported by the host
+    pub tier2_requested: u64,
+    pub tier2_installed: u64,
+    pub tier2_failed: u64,
+    pub tier2_ms: f64,
 }
 
 /// Small fixed allocations (PEB, process parameters, strings) live here.
@@ -102,6 +115,8 @@ pub const MISC_BASE: u32 = 0x0001_0000;
 pub const MISC_END: u32 = 0x0010_0000;
 /// One executable page for native x86 API stubs (see api::native_stub).
 pub const NATIVE_BASE: u32 = MISC_END - 0x1000;
+/// Hot counter slots (functions that can tier up).
+const TIER_SLOTS: usize = 1 << 16;
 
 impl Emu {
     pub fn new(host: Box<dyn Host>, vfs: Vfs) -> Emu {
@@ -119,6 +134,11 @@ impl Emu {
             vfs,
             code: HashMap::new(),
             lookup_cache: vec![0u32; 2 * x86jit::wasm::LOOKUP_CACHE_ENTRIES as usize].into_boxed_slice(),
+            tier_counters: vec![0u32; TIER_SLOTS].into_boxed_slice(),
+            tier_next: 0,
+            tier2_threshold: 0,
+            tier2_pending: HashMap::new(),
+            tier2_done: HashSet::new(),
             thunks: Vec::new(),
             thunk_by_name: HashMap::new(),
             pending_thunks: Vec::new(),
@@ -337,16 +357,23 @@ impl Emu {
 
     fn compile(&mut self, addr: u32) -> Result<u32, String> {
         let t0 = self.host.now_ms();
-        let src = GuestCode { emu: self };
-        let opts = x86jit::Options {
+        let mut opts = x86jit::Options {
             guest_base: self.g.host_offset(),
             max_blocks: 6000,
             trace_blocks: self.trace_blocks,
             flag_return: self.flag_return.contains(&addr),
             smc_bitmap: self.writable_code(addr).then(|| self.code_pages.as_ptr() as usize as u32),
             lookup_cache: Some(self.lookup_cache.as_ptr() as usize as u32),
-            no_opt: self.trace_api.contains("noopt"),
+            no_opt: self.no_opt_for(addr),
+            tier_counter: None,
         };
+        // hot counter for tiering up (not for self-modifying code or traced runs)
+        if self.tier2_threshold > 0 && opts.smc_bitmap.is_none() && !opts.trace_blocks && self.tier_next < TIER_SLOTS && !self.tier2_done.contains(&addr) {
+            self.tier_counters[self.tier_next] = self.tier2_threshold;
+            opts.tier_counter = Some(&self.tier_counters[self.tier_next] as *const u32 as usize as u32);
+            self.tier_next += 1;
+        }
+        let src = GuestCode { emu: self };
         let (wasm, f) = x86jit::compile_wasm(&src, addr, &opts)?;
         if self.trace_api.contains("codes") {
             for c in x86jit::instruction_forms(&GuestCode { emu: self }, addr, 6000) {
@@ -378,6 +405,79 @@ impl Emu {
         self.stats.wasm_bytes += wasm.len() as u64;
         self.stats.compile_ms += self.host.now_ms() - t0;
         Ok(idx)
+    }
+
+    /// Debug switch: trace "noopt" disables the IR optimizer everywhere,
+    /// Tier 2: a hot function asks to be recompiled through LLVM.  The IR is
+    /// produced here (same translation options as tier 1) and handed to the
+    /// embedding, which compiles it in the background.
+    pub fn request_tier2(&mut self, addr: u32) {
+        let Some(&idx) = self.code.get(&addr) else { return };
+        if self.tier2_pending.contains_key(&addr) || self.tier2_done.contains(&addr) {
+            return;
+        }
+        let opts = x86jit::Options {
+            guest_base: self.g.host_offset(),
+            max_blocks: 6000,
+            trace_blocks: false,
+            flag_return: self.flag_return.contains(&addr),
+            smc_bitmap: None,
+            lookup_cache: Some(self.lookup_cache.as_ptr() as usize as u32),
+            no_opt: self.no_opt_for(addr),
+            tier_counter: None,
+        };
+        let f = match x86jit::translate(&GuestCode { emu: self }, addr, &opts) {
+            Ok(f) => f,
+            Err(_) => return,
+        };
+        let name = format!("x86_{addr:08x}");
+        let ll = x86jit::llvm::emit_module(&[(name.as_str(), &f)], &opts);
+        if self.host.tier2_compile(addr, idx, &ll) {
+            self.tier2_pending.insert(addr, idx);
+            self.stats.tier2_requested += 1;
+        } else {
+            self.tier2_done.insert(addr);
+        }
+    }
+
+    /// A tier-2 compile finished (wasm = None: it failed).  The new code
+    /// replaces the tier-1 function in its table slot, so every caller and
+    /// cached lookup picks it up; stale results (the function was dropped or
+    /// recompiled meanwhile) are ignored.
+    pub fn install_tier2(&mut self, addr: u32, wasm: Option<&[u8]>, ms: f64) {
+        let Some(idx) = self.tier2_pending.remove(&addr) else { return };
+        self.tier2_done.insert(addr);
+        self.stats.tier2_ms += ms;
+        let Some(wasm) = wasm else {
+            self.stats.tier2_failed += 1;
+            return;
+        };
+        if self.code.get(&addr) != Some(&idx) {
+            return;
+        }
+        match self.host.replace_function(wasm, idx) {
+            Ok(()) => self.stats.tier2_installed += 1,
+            Err(e) => {
+                self.stats.tier2_failed += 1;
+                self.log(&format!("tier 2 install of {addr:#x} failed: {e}"));
+            }
+        }
+    }
+
+    /// Debug switch: trace "noopt" disables the IR optimizer everywhere,
+    /// "noopt:LO-HI" (hex) for functions in [LO, HI).
+    fn no_opt_for(&self, addr: u32) -> bool {
+        self.trace_api.iter().any(|t| {
+            if t == "noopt" {
+                return true;
+            }
+            let Some(r) = t.strip_prefix("noopt:") else { return false };
+            let Some((lo, hi)) = r.split_once('-') else { return false };
+            match (u32::from_str_radix(lo, 16), u32::from_str_radix(hi, 16)) {
+                (Ok(lo), Ok(hi)) => addr >= lo && addr < hi,
+                _ => false,
+            }
+        })
     }
 
     pub fn is_executable(&self, addr: u32) -> bool {

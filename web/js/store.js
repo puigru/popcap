@@ -49,22 +49,32 @@ export const mb = (n) => (n / 1048576).toFixed(n < 10 * 1048576 ? 1 : 0) + ' MB'
 let dbPromise;
 function db() {
   dbPromise ??= new Promise((resolve, reject) => {
-    const open = indexedDB.open('popcap-web', 1);
-    open.onupgradeneeded = () => open.result.createObjectStore('saves');
+    const open = indexedDB.open('popcap-web', 2);
+    open.onupgradeneeded = () => {
+      const names = open.result.objectStoreNames;
+      if (!names.contains('saves')) open.result.createObjectStore('saves');
+      // tier-2 (LLVM) modules keyed by the sha256 of their LLVM IR
+      if (!names.contains('tier2')) open.result.createObjectStore('tier2');
+    };
     open.onsuccess = () => resolve(open.result);
     open.onerror = () => reject(open.error);
   });
   return dbPromise;
 }
 
-function tx(mode, fn) {
+function tx(mode, fn, storeName = 'saves') {
   return db().then((d) => new Promise((resolve, reject) => {
-    const t = d.transaction('saves', mode);
-    const out = fn(t.objectStore('saves'));
+    const t = d.transaction(storeName, mode);
+    const out = fn(t.objectStore(storeName));
     t.oncomplete = () => resolve(out?.result ?? out);
     t.onerror = () => reject(t.error);
   }));
 }
+
+export const getTier2 = (key) => tx('readonly', (s) => s.get(key), 'tier2');
+export const putTier2 = (key, bytes) => tx('readwrite', (s) => s.put(bytes, key), 'tier2');
+export const clearTier2 = () => tx('readwrite', (s) => s.clear(), 'tier2');
+export const countTier2 = () => tx('readonly', (s) => s.count(), 'tier2');
 
 export function putSave(gameDir, path, data) {
   return tx('readwrite', (s) => data.length ? s.put(data.slice(), [gameDir, path]) : s.delete([gameDir, path]));

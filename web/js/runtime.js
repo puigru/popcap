@@ -2,13 +2,50 @@
 // recompiler that emits wasm modules at run time.  Guest threads run as
 // WebAssembly.promising calls and block through JSPI (WebAssembly.Suspending).
 import init, * as rt from '../pkg/popcap_web.js';
+import { getTier2, putTier2 } from './store.js';
 
 export function jspiSupported() {
   return typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function';
 }
 
-export async function bootGame({ gameDir, gameExe, files, saves, trace = '', onLog, onPresent, onPersist, onExit }) {
+/// Tier 2 (LLVM) runs in a worker; functions whose hot counter (calls + loop
+/// iterations) reaches this value are recompiled there in the background.
+export const TIER2_THRESHOLD = 5000;
+
+export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tier2 = true, onLog, onPresent, onPersist, onExit }) {
   const wasm = await init();
+  const jobs = new Map();
+  let worker = null;
+  let seq = 0;
+  const counters = { cached: 0, compiled: 0 };
+  const toolchain = rt.tier2_toolchain();
+  if (tier2) {
+    worker = new Worker(new URL('./tier2-worker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = ({ data }) => {
+      const job = jobs.get(data.id);
+      jobs.delete(data.id);
+      if (!data.ok) onLog?.('tier 2: ' + job.addr.toString(16) + ' failed: ' + data.error);
+      else {
+        counters.compiled++;
+        putTier2(job.key, data.wasm).catch(() => {});
+      }
+      rt.rt_tier2_done(job.addr, data.ok ? data.wasm : new Uint8Array(0), data.ms);
+    };
+    worker.onerror = (e) => onLog?.('tier 2 worker error: ' + e.message);
+  }
+  // modules compiled in earlier sessions (IndexedDB), else the LLVM worker
+  const requestTier2 = async (id, addr, ll) => {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ll)));
+    const key = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+    const hit = await getTier2(key).catch(() => undefined);
+    if (hit) {
+      counters.cached++;
+      rt.rt_tier2_done(addr, hit, 0);
+      return;
+    }
+    jobs.set(id, { addr, key });
+    worker.postMessage({ id, addr, ll, args: toolchain });
+  };
   rt.rt_init(
     { wait: new WebAssembly.Suspending(rt.rt_wait), yield_: new WebAssembly.Suspending(rt.rt_yield) },
     {
@@ -16,9 +53,15 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', onL
       present: (w, h, ptr, pitch) => onPresent(wasm.memory.buffer, ptr, w, h, pitch),
       persist: onPersist,
       exit: onExit,
+      tier2: (addr, idx, ll) => {
+        if (!worker) return false;
+        requestTier2(++seq, addr, ll);
+        return true;
+      },
     },
   );
   rt.rt_new_process(gameDir);
+  if (tier2) rt.rt_enable_tier2(TIER2_THRESHOLD);
   for (const [path, data] of files) rt.rt_add_file(path, data);
   for (const [path, data] of saves) rt.rt_restore_file(path, data);
   rt.rt_start(gameExe, trace);
@@ -26,6 +69,7 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', onL
     frame: () => rt.rt_frame(),
     input: (kind, a, b, c) => rt.rt_input(kind, a, b, c),
     stats: () => rt.rt_stats(),
+    tier2: counters,
   };
 }
 

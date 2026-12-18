@@ -1,6 +1,6 @@
 //! IR optimizations: global register/flag liveness, dead store elimination and DCE.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use crate::abi::Flag;
 use crate::ir::*;
@@ -208,18 +208,24 @@ pub fn flag_return_targets(f: &Function) -> Vec<u32> {
 }
 
 pub fn dce(f: &mut Function) {
+    // values are dense indexes: a bitmap instead of a hash set
+    let n = f.types.len();
     loop {
-        let mut used: HashSet<V> = HashSet::new();
+        let mut used = vec![false; n];
         for b in f.blocks.values() {
             for i in &b.insts {
-                used.extend(i.uses());
+                for u in i.uses() {
+                    used[u.0 as usize] = true;
+                }
             }
-            used.extend(Function::term_uses(&b.term));
+            for u in Function::term_uses(&b.term) {
+                used[u.0 as usize] = true;
+            }
         }
         let mut removed = false;
         for b in f.blocks.values_mut() {
             let before = b.insts.len();
-            b.insts.retain(|i| i.has_side_effect() || i.def().is_none_or(|d| used.contains(&d)));
+            b.insts.retain(|i| i.has_side_effect() || i.def().is_none_or(|d| used[d.0 as usize]));
             removed |= b.insts.len() != before;
         }
         if !removed {

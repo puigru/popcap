@@ -7,7 +7,7 @@ use iced_x86::code_asm::*;
 use iced_x86::{Decoder, DecoderOptions, RflagsBits};
 use unicorn_engine::unicorn_const::{Arch, Mode, Prot};
 use unicorn_engine::{RegisterX86, Unicorn};
-use wasmtime::{Config, Engine, Func, Instance, Memory, MemoryType, Module, Ref, RefType, Store, Table, TableType, Val};
+use wasmtime::{Config, Engine, Func, Linker, Memory, MemoryType, Module, Ref, RefType, Store, Table, TableType, Val};
 use x86jit::{abi, CodeSource, Options};
 
 const CODE: u32 = 0x10000;
@@ -560,6 +560,11 @@ impl Jit {
     }
     fn run(&self, c: &Case, wasm: &[u8]) -> anyhow::Result<State> {
         let module = Module::new(&self.engine, wasm)?;
+        self.run_module(c, &module, "f")
+    }
+    /// Run export "name" of a module that imports either the tier-1 names
+    /// ("rt".*) or the wasm-ld names ("env".memory, "env".__indirect_function_table).
+    fn run_module(&self, c: &Case, module: &Module, name: &str) -> anyhow::Result<State> {
         let mut store = Store::new(&self.engine, ());
         let memory = Memory::new(&mut store, MemoryType::new(32, None))?;
         let table = Table::new(&mut store, TableType::new(RefType::FUNCREF, 4, None), Ref::Func(None))?;
@@ -568,8 +573,16 @@ impl Jit {
             if id == abi::helper::UNIMPLEMENTED { 0 } else { 0 }
         });
         let yield_ = Func::wrap(&mut store, |_cpu: i32| {});
-        let inst = Instance::new(&mut store, &module, &[lookup.into(), helper.into(), yield_.into(), memory.into(), table.into()])?;
-        let f = inst.get_func(&mut store, "f").unwrap();
+        let mut linker = Linker::new(&self.engine);
+        linker.define(&store, "rt", "lookup", lookup)?;
+        linker.define(&store, "rt", "helper", helper)?;
+        linker.define(&store, "rt", "yield_", yield_)?;
+        linker.define(&store, "rt", "memory", memory)?;
+        linker.define(&store, "rt", "table", table)?;
+        linker.define(&store, "env", "memory", memory)?;
+        linker.define(&store, "env", "__indirect_function_table", table)?;
+        let inst = linker.instantiate(&mut store, module)?;
+        let f = inst.get_func(&mut store, name).ok_or_else(|| anyhow::anyhow!("no export {name}"))?;
         table.set(&mut store, 1, Ref::Func(Some(f)))?;
         // index 2: "stop" function returning a marker (exits from the snippet)
         let stop = Func::wrap(&mut store, |_cpu: i32| -> i32 { 0xBAD0_BAD0u32 as i32 });
@@ -716,11 +729,54 @@ fn make_case(rng: &mut Rng, gens: &[(&'static str, Gen)], len: usize) -> (Case, 
     (Case { code, init: State { regs, flags, data, stack }, fpu_table }, names)
 }
 
+/// Translate a batch of cases, emit one LLVM module (functions f<i>), compile
+/// it with the system clang/wasm-ld and run every case.
+fn tier2_batch(jit: &Jit, batch: &[(usize, Case, Vec<&'static str>)]) -> Vec<(usize, anyhow::Result<State>)> {
+    let opts = Options { guest_base: GUEST_BASE, ..Options::default() };
+    let mut funcs = Vec::new();
+    let mut out = Vec::new();
+    for (i, case, _) in batch {
+        match x86jit::translate(&Src(&case.code), CODE, &opts) {
+            Ok(f) => funcs.push((format!("f{i}"), f, *i)),
+            Err(e) => out.push((*i, Err(anyhow::anyhow!(e)))),
+        }
+    }
+    let refs: Vec<(&str, &x86jit::Function)> = funcs.iter().map(|(n, f, _)| (n.as_str(), f)).collect();
+    let ll = x86jit::llvm::emit_module(&refs, &opts);
+    let dir = std::env::temp_dir().join(format!("difftest-tier2-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let (llp, op, wp) = (dir.join("b.ll"), dir.join("b.o"), dir.join("b.wasm"));
+    std::fs::write(&llp, &ll).unwrap();
+    let compile = || -> anyhow::Result<Module> {
+        let st = std::process::Command::new("clang-18").args(x86jit::llvm::CLANG_ARGS).arg(&llp).arg("-o").arg(&op).status()?;
+        anyhow::ensure!(st.success(), "clang failed (module kept at {})", llp.display());
+        let exports: Vec<String> = funcs.iter().map(|(n, _, _)| n.clone()).collect();
+        let st = std::process::Command::new("wasm-ld-18").args(x86jit::llvm::wasm_ld_args(&exports)).arg(&op).arg("-o").arg(&wp).status()?;
+        anyhow::ensure!(st.success(), "wasm-ld failed");
+        Module::new(&jit.engine, std::fs::read(&wp)?)
+    };
+    match compile() {
+        Ok(module) => {
+            for (name, _, i) in &funcs {
+                let case = &batch.iter().find(|(k, _, _)| k == i).unwrap().1;
+                out.push((*i, jit.run_module(case, &module, name)));
+            }
+        }
+        Err(e) => {
+            let msg = format!("{e:#}");
+            for (_, _, i) in &funcs {
+                out.push((*i, Err(anyhow::anyhow!(msg.clone()))));
+            }
+        }
+    }
+    out
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let n: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(2000);
     let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0x1234_5678);
-    let only: Option<&str> = args.get(3).map(|s| s.as_str());
+    let only: Option<&str> = args.get(3).map(|s| s.as_str()).filter(|s| !s.is_empty() && !s.starts_with("--"));
     if args.get(1).map(|s| s.as_str()) == Some("codes") {
         // the instruction forms the generators produce
         let mut rng = Rng(7);
@@ -736,20 +792,41 @@ fn main() {
         return;
     }
     let gens: Vec<(&'static str, Gen)> = GENS.iter().copied().filter(|(name, _)| only.is_none_or(|o| o.split(',').any(|x| x == *name))).collect();
+    let tier2 = args.iter().any(|a| a == "--tier2");
     let jit = Jit::new();
     let mut rng = Rng(seed | 1);
-    let (mut pass, mut skip) = (0, 0);
-    let mut fails: HashMap<String, usize> = HashMap::new();
-    let mut shown = 0;
+    let mut cases = Vec::new();
     for i in 0..n {
         let len = 1 + rng.below(6) as usize;
         let (case, names) = make_case(&mut rng, &gens, len);
+        cases.push((i, case, names));
+    }
+    // tier 2: every case's function goes through LLVM (batched per module)
+    let mut tier2_results: HashMap<usize, anyhow::Result<State>> = HashMap::new();
+    if tier2 {
+        let t0 = std::time::Instant::now();
+        for batch in cases.chunks(250) {
+            for (i, r) in tier2_batch(&jit, batch) {
+                tier2_results.insert(i, r);
+            }
+        }
+        println!("tier 2: compiled {} cases with clang -O2 + wasm-ld in {:.1} s", cases.len(), t0.elapsed().as_secs_f64());
+    }
+    let (mut pass, mut skip) = (0, 0);
+    let mut fails: HashMap<String, usize> = HashMap::new();
+    let mut shown = 0;
+    for (i, case, names) in cases {
         let Some(expect) = run_unicorn(&case) else {
             skip += 1;
             continue;
         };
-        let opts = Options { guest_base: GUEST_BASE, ..Options::default() };
-        let got = match x86jit::compile_wasm(&Src(&case.code), CODE, &opts).map_err(anyhow::Error::msg).and_then(|(w, _)| jit.run(&case, &w)) {
+        let result = if tier2 {
+            tier2_results.remove(&i).unwrap_or_else(|| Err(anyhow::anyhow!("not compiled")))
+        } else {
+            let opts = Options { guest_base: GUEST_BASE, ..Options::default() };
+            x86jit::compile_wasm(&Src(&case.code), CODE, &opts).map_err(anyhow::Error::msg).and_then(|(w, _)| jit.run(&case, &w))
+        };
+        let got = match result {
             Ok(s) => s,
             Err(e) => {
                 *fails.entry(names.join("+")).or_default() += 1;

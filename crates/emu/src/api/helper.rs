@@ -207,6 +207,10 @@ pub fn helper(cpu: u32, id: i32, a: u32, b: u32) -> u32 {
             let end = if b == 0 { a + 4 } else { b };
             e.smc_write(a, end) as u32
         }),
+        h::TIER_UP => with(|e| {
+            e.request_tier2(a);
+            0
+        }),
         other => with(|e| {
             e.stop(format!("unknown helper {other}"));
             abi::PROCESS_EXIT
