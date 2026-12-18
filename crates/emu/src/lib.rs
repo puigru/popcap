@@ -8,6 +8,7 @@ pub mod api;
 pub mod gfx;
 pub mod host;
 pub mod mem;
+pub mod native;
 pub mod pe;
 pub mod process;
 pub mod sound;

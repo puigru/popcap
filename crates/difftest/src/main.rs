@@ -861,11 +861,105 @@ fn tier2_batch(jit: &Jit, batch: &[(usize, Case, Vec<&'static str>)]) -> Vec<(us
     out
 }
 
+/// "difftest qsort N": the guest-code qsort of emu::native runs in Unicorn on
+/// random arrays (several element widths) and must sort like Rust does.
+fn qsort_check(n_cases: usize) {
+    let gen = emu::native::routine("MSVCRT.DLL", "qsort").expect("qsort routine");
+    const Q: u32 = 0x40000;
+    const CMP: u32 = 0x41000;
+    const DRV: u32 = 0x42000;
+    const ARR: u32 = 0x50000;
+    const STK: u32 = 0x60000;
+    let mut rng = Rng(99);
+    let mut ok = 0;
+    for case in 0..n_cases {
+        let w = rng.pick(&[1u32, 2, 4, 8, 12]);
+        let n = rng.below(200);
+        // comparator: compare the first byte / word / signed dword of each element
+        let mut c = CodeAssembler::new(32).unwrap();
+        let (mut pos, mut neg) = (c.create_label(), c.create_label());
+        c.mov(eax, dword_ptr(esp + 4)).unwrap();
+        c.mov(ecx, dword_ptr(esp + 8)).unwrap();
+        match w {
+            1 => {
+                c.movzx(eax, byte_ptr(eax)).unwrap();
+                c.movzx(ecx, byte_ptr(ecx)).unwrap();
+            }
+            2 => {
+                c.movzx(eax, word_ptr(eax)).unwrap();
+                c.movzx(ecx, word_ptr(ecx)).unwrap();
+            }
+            _ => {
+                c.mov(eax, dword_ptr(eax)).unwrap();
+                c.mov(ecx, dword_ptr(ecx)).unwrap();
+            }
+        }
+        c.cmp(eax, ecx).unwrap();
+        c.jg(pos).unwrap();
+        c.jl(neg).unwrap();
+        c.xor(eax, eax).unwrap();
+        c.ret().unwrap();
+        c.set_label(&mut pos).unwrap();
+        c.mov(eax, 1).unwrap();
+        c.ret().unwrap();
+        c.set_label(&mut neg).unwrap();
+        c.mov(eax, -1).unwrap();
+        c.ret().unwrap();
+        let cmp_code = c.assemble(CMP as u64).unwrap();
+        let mut d = CodeAssembler::new(32).unwrap();
+        d.push(CMP as i32).unwrap();
+        d.push(w as i32).unwrap();
+        d.push(n as i32).unwrap();
+        d.push(ARR as i32).unwrap();
+        d.call(Q as u64).unwrap();
+        d.add(esp, 16).unwrap();
+        d.nop().unwrap();
+        let drv = d.assemble(DRV as u64).unwrap();
+        let data: Vec<u8> = (0..n * w).map(|_| rng.u32() as u8).collect();
+        let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).unwrap();
+        uc.mem_map(Q as u64, 0x30000, Prot::ALL).unwrap();
+        uc.mem_write(Q as u64, &gen(Q)).unwrap();
+        uc.mem_write(CMP as u64, &cmp_code).unwrap();
+        uc.mem_write(DRV as u64, &drv).unwrap();
+        uc.mem_write(ARR as u64, &data).unwrap();
+        uc.reg_write(RegisterX86::ESP, (STK + 0x8000) as u64).unwrap();
+        let end = DRV as u64 + drv.len() as u64 - 1;
+        uc.emu_start(DRV as u64, end, 0, 50_000_000).unwrap();
+        let out = uc.mem_read_as_vec(ARR as u64, (n * w) as usize).unwrap();
+        let key = |e: &[u8]| -> i64 {
+            match w {
+                1 => e[0] as i64,
+                2 => u16::from_le_bytes([e[0], e[1]]) as i64,
+                _ => i32::from_le_bytes([e[0], e[1], e[2], e[3]]) as i64,
+            }
+        };
+        let mut want: Vec<&[u8]> = data.chunks(w as usize).collect();
+        want.sort_by_key(|e| key(e));
+        let got: Vec<&[u8]> = out.chunks(w as usize).collect();
+        let keys_ok = got.iter().map(|e| key(e)).eq(want.iter().map(|e| key(e)));
+        let mut a: Vec<&[u8]> = got.clone();
+        let mut b: Vec<&[u8]> = data.chunks(w as usize).collect();
+        a.sort();
+        b.sort();
+        if keys_ok && a == b {
+            ok += 1;
+        } else {
+            println!("case {case}: width {w} count {n}: wrong order");
+        }
+    }
+    println!("qsort: {ok} of {n_cases} arrays sorted correctly");
+}
+
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let n: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(2000);
     let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0x1234_5678);
     let only: Option<&str> = args.get(3).map(|s| s.as_str()).filter(|s| !s.is_empty() && !s.starts_with("--"));
+    if args.get(1).map(|s| s.as_str()) == Some("qsort") {
+        qsort_check(args.get(2).and_then(|s| s.parse().ok()).unwrap_or(500));
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("codes") {
         // the instruction forms the generators produce
         let mut rng = Rng(7);

@@ -95,6 +95,8 @@ pub struct Emu {
     /// translated code ranges per function entry
     pub fn_ranges: HashMap<u32, Vec<(u32, u32)>>,
     misc_cursor: u32,
+    /// bytes used in the native code page
+    native_used: u32,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -181,6 +183,7 @@ impl Emu {
             code_pages: vec![0u8; (GUEST_SIZE / 0x1000) as usize],
             fn_ranges: HashMap::new(),
             misc_cursor: MISC_BASE,
+            native_used: 0,
         };
         // int3 everywhere in the thunk area so stray execution is visible
         e.g.fill(THUNK_BASE, 0x10_0000, 0xCC);
@@ -243,6 +246,16 @@ impl Emu {
             let tag = format!("native:{}!{}", key.0, name);
             return self.native_code(&tag, code);
         }
+        // library routines that call back into guest code run as guest code too
+        if let Some(gen) = crate::native::routine(&key.0, name) {
+            let tag = format!("native:{}!{}", key.0, name);
+            if let Some(&p) = self.string_cache.get(&tag) {
+                return p;
+            }
+            let at = self.native_cursor();
+            let code = gen(at);
+            return self.native_code(&tag, &code);
+        }
         let def = api::lookup_api(&key.0, name);
         let id = self.thunks.len() as u32;
         self.thunks.push(Thunk { dll: key.0.clone(), name: name.to_string(), def });
@@ -252,16 +265,21 @@ impl Emu {
     }
 
     /// A thunk for a runtime-provided function (COM methods, callbacks).
-    /// Place a small piece of x86 code (<= 64 bytes) in the executable native
-    /// page, once per tag; returns its address.
+    /// Address where the next native code piece will be placed.
+    fn native_cursor(&self) -> u32 {
+        NATIVE_BASE + self.native_used
+    }
+
+    /// Place a piece of x86 code in the executable native page, once per
+    /// tag (16-byte aligned); returns its address.
     pub fn native_code(&mut self, tag: &str, code: &[u8]) -> u32 {
         let tag = if tag.starts_with("native:") { tag.to_string() } else { format!("native:{tag}") };
         if let Some(&p) = self.string_cache.get(&tag) {
             return p;
         }
-        let used: u32 = self.string_cache.keys().filter(|k| k.starts_with("native:")).count() as u32;
-        let p = NATIVE_BASE + used * 64;
-        assert!(code.len() <= 64 && p + 64 <= MISC_END, "native stub area exhausted");
+        let p = NATIVE_BASE + self.native_used;
+        assert!(p + code.len() as u32 <= MISC_END, "native code page exhausted");
+        self.native_used = (self.native_used + code.len() as u32).div_ceil(16) * 16;
         self.g.write(p, code);
         self.string_cache.insert(tag, p);
         p
