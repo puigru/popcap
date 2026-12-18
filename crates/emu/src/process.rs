@@ -237,15 +237,7 @@ impl Emu {
         // trivial, very hot APIs run as x86 code that the recompiler inlines
         if let Some(code) = api::native_stub(&key.0, name) {
             let tag = format!("native:{}!{}", key.0, name);
-            if let Some(&p) = self.string_cache.get(&tag) {
-                return p;
-            }
-            let used: u32 = self.string_cache.keys().filter(|k| k.starts_with("native:")).count() as u32;
-            let p = NATIVE_BASE + used * 64;
-            assert!(code.len() <= 64 && p + 64 <= MISC_END, "native stub area exhausted");
-            self.g.write(p, code);
-            self.string_cache.insert(tag, p);
-            return p;
+            return self.native_code(&tag, code);
         }
         let def = api::lookup_api(&key.0, name);
         let id = self.thunks.len() as u32;
@@ -253,6 +245,22 @@ impl Emu {
         self.thunk_by_name.insert(key, id);
         self.pending_thunks.push(id);
         Self::thunk_addr(id)
+    }
+
+    /// A thunk for a runtime-provided function (COM methods, callbacks).
+    /// Place a small piece of x86 code (<= 64 bytes) in the executable native
+    /// page, once per tag; returns its address.
+    pub fn native_code(&mut self, tag: &str, code: &[u8]) -> u32 {
+        let tag = if tag.starts_with("native:") { tag.to_string() } else { format!("native:{tag}") };
+        if let Some(&p) = self.string_cache.get(&tag) {
+            return p;
+        }
+        let used: u32 = self.string_cache.keys().filter(|k| k.starts_with("native:")).count() as u32;
+        let p = NATIVE_BASE + used * 64;
+        assert!(code.len() <= 64 && p + 64 <= MISC_END, "native stub area exhausted");
+        self.g.write(p, code);
+        self.string_cache.insert(tag, p);
+        p
     }
 
     /// A thunk for a runtime-provided function (COM methods, callbacks).
@@ -419,6 +427,11 @@ impl Emu {
         if self.tier2_pending.contains_key(&addr) || self.tier2_done.contains(&addr) {
             return;
         }
+        // debug: "t2skip:ADDR" keeps a function in tier 1
+        if self.trace_api.contains(&format!("t2skip:{addr:x}")) {
+            self.tier2_done.insert(addr);
+            return;
+        }
         let opts = x86jit::Options {
             guest_base: self.g.host_offset(),
             max_blocks: 6000,
@@ -435,7 +448,11 @@ impl Emu {
         };
         let name = format!("x86_{addr:08x}");
         let ll = x86jit::llvm::emit_module(&[(name.as_str(), &f)], &opts);
-        if self.host.tier2_compile(addr, idx, &ll) {
+        // the module's own data + shadow stack live in a private region
+        let region: &'static mut [u8] = Box::leak(vec![0u8; x86jit::llvm::MODULE_REGION as usize + 16].into_boxed_slice());
+        let base = (region.as_ptr() as usize as u32).div_ceil(16) * 16;
+        let ld = x86jit::llvm::wasm_ld_region_args(base);
+        if self.host.tier2_compile(addr, idx, &ll, &ld) {
             self.tier2_pending.insert(addr, idx);
             self.stats.tier2_requested += 1;
         } else {
@@ -458,8 +475,22 @@ impl Emu {
         if self.code.get(&addr) != Some(&idx) {
             return;
         }
+        // data + stack must fit the region reserved for the module
+        match x86jit::llvm::data_segment_bytes(wasm) {
+            Some(n) if n + x86jit::llvm::MODULE_STACK + 64 <= x86jit::llvm::MODULE_REGION => {}
+            other => {
+                self.stats.tier2_failed += 1;
+                self.log(&format!("tier 2: {addr:#x} rejected (data segments {other:?} bytes)"));
+                return;
+            }
+        }
         match self.host.replace_function(wasm, idx) {
-            Ok(()) => self.stats.tier2_installed += 1,
+            Ok(()) => {
+                self.stats.tier2_installed += 1;
+                if self.trace_api.contains("tier2") {
+                    self.log(&format!("tier 2: installed {addr:#x} ({} bytes)", wasm.len()));
+                }
+            }
             Err(e) => {
                 self.stats.tier2_failed += 1;
                 self.log(&format!("tier 2 install of {addr:#x} failed: {e}"));

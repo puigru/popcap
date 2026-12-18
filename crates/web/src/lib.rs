@@ -41,6 +41,9 @@ struct Glue {
     finished: bool,
     /// MessageChannel port: posting to it runs tick() as an unclamped macrotask
     wake_port: JsValue,
+    /// when the scheduler last went through setTimeout (let timers, input,
+    /// rendering and audio run)
+    last_macrotask: f64,
 }
 
 thread_local! {
@@ -75,13 +78,17 @@ impl WebHost {
 }
 
 impl Host for WebHost {
-    fn tier2_compile(&mut self, addr: u32, idx: u32, llvm_ir: &str) -> bool {
+    fn tier2_compile(&mut self, addr: u32, idx: u32, llvm_ir: &str, ld_args: &[String]) -> bool {
         let cb = glue(|g| get(&g.callbacks, "tier2"));
         match cb.dyn_ref::<Function>() {
-            Some(f) => f
-                .call3(&JsValue::NULL, &addr.into(), &idx.into(), &JsValue::from_str(llvm_ir))
-                .map(|r| r.is_truthy())
-                .unwrap_or(false),
+            Some(f) => {
+                let extra = Array::new();
+                for a in ld_args {
+                    extra.push(&JsValue::from_str(a));
+                }
+                let args = Array::of4(&addr.into(), &idx.into(), &JsValue::from_str(llvm_ir), &extra);
+                f.apply(&JsValue::NULL, &args).map(|r| r.is_truthy()).unwrap_or(false)
+            }
             None => false,
         }
     }
@@ -185,9 +192,11 @@ fn schedule(delay: f64) {
     if pending {
         return;
     }
-    if delay <= 0.0 {
+    if delay <= 0.0 && perf_now() - glue(|g| g.last_macrotask) < 8.0 {
         // Thread switches are frequent (Sleep(0), short waits, slice ends):
         // setTimeout(0) would add >= 1 ms (4 ms in browsers) of idle each time.
+        // A stream of messages would starve timers and rendering, though, so
+        // at least every 8 ms one wake-up goes through setTimeout.
         let port = glue(|g| g.wake_port.clone());
         if let Ok(post) = Reflect::get(&port, &"postMessage".into()).and_then(|p| p.dyn_into::<Function>()) {
             if post.call1(&port, &JsValue::NULL).is_ok() {
@@ -195,7 +204,10 @@ fn schedule(delay: f64) {
             }
         }
     }
-    let f = Closure::once_into_js(tick);
+    let f = Closure::once_into_js(|| {
+        glue(|g| g.last_macrotask = perf_now());
+        tick()
+    });
     set_timeout(f.unchecked_ref(), delay.max(0.0));
 }
 
@@ -363,6 +375,7 @@ pub fn rt_init(suspenders: JsValue, callbacks: JsValue) -> Result<(), JsValue> {
             callbacks: callbacks.unchecked_into(),
             finished: false,
             wake_port: JsValue::UNDEFINED,
+            last_macrotask: 0.0,
         })
     });
     // the wake-up channel for schedule(0)

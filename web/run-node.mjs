@@ -55,10 +55,10 @@ rt.rt_init(suspenders, {
   },
   persist: (p, data) => { fs.writeFileSync(path.join(outDir, 'saved-' + p.replace(/[\\/:]/g, '_')), data); },
   exit: (why) => { console.log('EXIT:', why.split(String.fromCharCode(10))[0]); finish(); },
-  tier2: (addr, idx, ll) => {
+  tier2: (addr, idx, ll, ldExtra) => {
     if (!worker) return false;
     const id = ++seq;
-    const key = crypto.createHash('sha256').update(ll).digest('hex');
+    const key = crypto.createHash('sha256').update(ll + '\n; ld ' + ldExtra.join(' ')).digest('hex');
     if (cacheDir && fs.existsSync(path.join(cacheDir, key + '.wasm'))) {
       const bytes = fs.readFileSync(path.join(cacheDir, key + '.wasm'));
       cacheHits++;
@@ -68,7 +68,7 @@ rt.rt_init(suspenders, {
     }
     jobs.set(id, { addr, key });
     if (opt.dumpll) fs.writeFileSync(path.join(outDir, 'x86_' + addr.toString(16) + '.ll'), ll);
-    worker.postMessage({ id, addr, ll, args: toolchain });
+    worker.postMessage({ id, addr, ll, args: { clang: toolchain.clang, ld: [...toolchain.ld, ...ldExtra] } });
     return true;
   },
 });

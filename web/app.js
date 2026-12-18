@@ -205,7 +205,11 @@ async function launch(bytes, entry, report) {
     trace: params.get('trace') ?? '',
     tier2: params.get('tier2') !== '0',
     sound: params.get('audio') !== '0',
-    onLog: (s) => log(((performance.now() - t0) / 1000).toFixed(2).padStart(7) + ' ' + s),
+    onLog: (s) => {
+      const line = ((performance.now() - t0) / 1000).toFixed(2).padStart(7) + ' ' + s;
+      log(line);
+      if (params.has('console')) console.log(line);
+    },
     onPresent: (buffer, ptr, w, h, pitch) => {
       last = { buffer, ptr, w, h, pitch };
       if (w !== frameW || h !== frameH) { frameW = w; frameH = h; fit(); }

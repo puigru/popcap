@@ -37,6 +37,46 @@ pub fn wasm_ld_args(exports: &[String]) -> Vec<String> {
     a
 }
 
+/// Size of the private linear-memory region each tier-2 module gets for its
+/// data segments (switch lookup tables and the like) and shadow stack.  The
+/// module shares the runtime's memory, so these must never land at wasm-ld's
+/// default addresses, which belong to the runtime itself.
+pub const MODULE_REGION: u32 = 16 << 10;
+pub const MODULE_STACK: u32 = 4 << 10;
+
+/// wasm-ld arguments placing a module's data at "base" followed by its stack.
+pub fn wasm_ld_region_args(base: u32) -> Vec<String> {
+    vec![format!("--global-base={base}"), "-z".into(), format!("stack-size={MODULE_STACK}")]
+}
+
+/// Bytes of active data segments in a wasm module (None if it cannot be parsed).
+pub fn data_segment_bytes(wasm: &[u8]) -> Option<u32> {
+    fn leb(b: &[u8], i: &mut usize) -> Option<u32> {
+        let (mut r, mut s) = (0u32, 0);
+        loop {
+            let x = *b.get(*i)?;
+            *i += 1;
+            r |= ((x & 0x7f) as u32) << s;
+            s += 7;
+            if x < 0x80 {
+                return Some(r);
+            }
+        }
+    }
+    let mut i = 8;
+    let mut total = 0;
+    while i < wasm.len() {
+        let id = wasm[i];
+        i += 1;
+        let n = leb(wasm, &mut i)? as usize;
+        if id == 11 {
+            total += n as u32;
+        }
+        i += n;
+    }
+    Some(total)
+}
+
 /// One LLVM module holding the given functions (name, IR).
 pub fn emit_module(funcs: &[(&str, &Function)], opts: &Options) -> String {
     let mut out = String::new();

@@ -12,6 +12,9 @@ export function jspiSupported() {
 /// Tier 2 (LLVM) runs in a worker; functions whose hot counter (calls + loop
 /// iterations) reaches this value are recompiled there in the background.
 export const TIER2_THRESHOLD = 5000;
+/// The LLVM toolchain (~100 MB of wasm) is loaded only after the game has
+/// been running for a while: compiling it competes with game startup.
+export const TIER2_START_DELAY_MS = 20000;
 
 export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tier2 = true, sound = true, onLog, onPresent, onPersist, onExit }) {
   const wasm = await init();
@@ -20,7 +23,8 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
   let seq = 0;
   const counters = { cached: 0, compiled: 0 };
   const toolchain = rt.tier2_toolchain();
-  if (tier2) {
+  const queued = [];
+  const startWorker = () => {
     worker = new Worker(new URL('./tier2-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
       const job = jobs.get(data.id);
@@ -33,10 +37,17 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
       rt.rt_tier2_done(job.addr, data.ok ? data.wasm : new Uint8Array(0), data.ms);
     };
     worker.onerror = (e) => onLog?.('tier 2 worker error: ' + e.message);
-  }
+    for (const q of queued.splice(0)) requestTier2(...q);
+  };
+  if (tier2) setTimeout(startWorker, TIER2_START_DELAY_MS);
   // modules compiled in earlier sessions (IndexedDB), else the LLVM worker
-  const requestTier2 = async (id, addr, ll) => {
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ll)));
+  const requestTier2 = async (id, addr, ll, ldExtra) => {
+    if (!worker) {
+      queued.push([id, addr, ll, ldExtra]);
+      return;
+    }
+    // the module's private data/stack address is part of what was compiled
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ll + '\n; ld ' + ldExtra.join(' '))));
     const key = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
     const hit = await getTier2(key).catch(() => undefined);
     if (hit instanceof Uint8Array && hit.length > 8) {
@@ -45,7 +56,7 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
       return;
     }
     jobs.set(id, { addr, key });
-    worker.postMessage({ id, addr, ll, args: toolchain });
+    worker.postMessage({ id, addr, ll, args: { clang: toolchain.clang, ld: [...toolchain.ld, ...ldExtra] } });
   };
   rt.rt_init(
     { wait: new WebAssembly.Suspending(rt.rt_wait), yield_: new WebAssembly.Suspending(rt.rt_yield) },
@@ -54,9 +65,9 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
       present: (w, h, ptr, pitch) => onPresent(wasm.memory.buffer, ptr, w, h, pitch),
       persist: onPersist,
       exit: onExit,
-      tier2: (addr, idx, ll) => {
-        if (!worker) return false;
-        requestTier2(++seq, addr, ll);
+      tier2: (addr, idx, ll, ldExtra) => {
+        if (!tier2) return false;
+        requestTier2(++seq, addr, ll, ldExtra);
         return true;
       },
     },

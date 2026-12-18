@@ -16,6 +16,7 @@ const browser = await puppeteer.launch({
   headless: !opt.headful,
   userDataDir: profile,
   defaultViewport: { width: 1280, height: 900 },
+  protocolTimeout: Number(opt.ptimeout ?? 60) * 1000,
   args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--enable-features=Vulkan', '--no-first-run', '--window-size=1280,1000'],
   ignoreDefaultArgs: ['--mute-audio'],
 });
@@ -23,7 +24,8 @@ const page = (await browser.pages())[0] ?? (await browser.newPage());
 const t0 = Date.now();
 const stamp = () => ((Date.now() - t0) / 1000).toFixed(1).padStart(6);
 const logLines = [];
-page.on('console', (m) => { const s = stamp() + ' [' + m.type() + '] ' + m.text(); logLines.push(s); if (!/^\s*[\d.]+ \[log\]\s+[\d.]+ /.test(s) || opt.verbose) console.log(s); });
+fs.writeFileSync(out + '/console-live.log', '');
+page.on('console', (m) => { const s = stamp() + ' [' + m.type() + '] ' + m.text(); logLines.push(s); fs.appendFileSync(out + '/console-live.log', s + '\n'); if (!/^\s*[\d.]+ \[log\]\s+[\d.]+ /.test(s) || opt.verbose) console.log(s); });
 page.on('pageerror', (e) => console.log(stamp(), 'PAGEERROR', e.message));
 const shot = async (name) => { await page.screenshot({ path: out + '/' + name + '.png' }); console.log(stamp(), 'screenshot', name); };
 const canvasShot = async (name) => { const c = await page.$('#screen'); await c.screenshot({ path: out + '/' + name + '.png' }); console.log(stamp(), 'canvas screenshot', name); };
@@ -77,6 +79,8 @@ for (const step of (opt.steps ?? '').split(';').filter(Boolean)) {
   else if (cmd === 'status') console.log(stamp(), await page.evaluate(() => document.querySelector('#player-status')?.textContent));
   else if (cmd === 'audio') console.log(stamp(), 'audio:', JSON.stringify(await page.evaluate(() => ({ state: window.popcap?.runtime?.audio?.state, tap: window.popcap?.runtime?.audio?.tap }))));
   else if (cmd === 'eval') console.log(stamp(), 'eval:', await page.evaluate(arg));
+  else if (cmd === 'clickel') await page.click(arg);
+  else if (cmd === 'waitlib') await page.waitForSelector('.card', { timeout: 60000 });
 }
 await new Promise((r) => setTimeout(r, Number(opt.seconds ?? 0) * 1000));
 const status = await page.evaluate(() => document.querySelector('#player-status')?.textContent);

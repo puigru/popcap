@@ -48,6 +48,8 @@ pub struct Surface {
     pub refs: u32,
     pub primary: bool,
     pub dc: u32,
+    /// bytes per pixel: 4 (X8R8G8B8) or 2 (R5G6B5)
+    pub bpp: u32,
 }
 
 #[derive(Default)]
@@ -60,6 +62,8 @@ pub struct DirectDraw {
     pub fullscreen: bool,
     pub frames: u64,
     pub clippers: HashMap<u32, u32>,
+    /// 32-bit staging copy of a 16-bit primary surface for the host
+    pub present_buf: Vec<u8>,
 }
 
 // ------------------------------------------------------------------ COM ---
@@ -258,14 +262,31 @@ fn display_size(e: &Emu) -> (u32, u32) {
     }
 }
 
-fn write_pixel_format(e: &Emu, p: u32) {
+/// DDPIXELFORMAT for 4 (X8R8G8B8) or 2 (R5G6B5) bytes per pixel.
+fn write_pixel_format(e: &Emu, p: u32, bpp: u32) {
     e.g.fill(p, 32, 0);
     e.g.w32(p, 32);
     e.g.w32(p + 4, 0x40); // DDPF_RGB
-    e.g.w32(p + 12, 32);
-    e.g.w32(p + 16, 0x00FF_0000);
-    e.g.w32(p + 20, 0x0000_FF00);
-    e.g.w32(p + 24, 0x0000_00FF);
+    if bpp == 2 {
+        e.g.w32(p + 12, 16);
+        e.g.w32(p + 16, 0xF800);
+        e.g.w32(p + 20, 0x07E0);
+        e.g.w32(p + 24, 0x001F);
+    } else {
+        e.g.w32(p + 12, 32);
+        e.g.w32(p + 16, 0x00FF_0000);
+        e.g.w32(p + 20, 0x0000_FF00);
+        e.g.w32(p + 24, 0x0000_00FF);
+    }
+}
+
+/// Bytes per pixel of new surfaces in the current display mode.
+fn mode_bpp(e: &Emu) -> u32 {
+    if e.dd.mode.2 == 16 {
+        2
+    } else {
+        4
+    }
 }
 
 fn dd_get_display_mode(e: &mut Emu, a: &Args) -> Ret {
@@ -275,9 +296,9 @@ fn dd_get_display_mode(e: &mut Emu, a: &Args) -> Ret {
     e.g.w32(p + 4, 0x1 | 0x2 | 0x4 | 0x8 | 0x1000 | 0x40000);
     e.g.w32(p + 8, h);
     e.g.w32(p + 12, w);
-    e.g.w32(p + 16, w * 4);
+    e.g.w32(p + 16, w * mode_bpp(e));
     e.g.w32(p + 24, 60);
-    write_pixel_format(e, p + 72);
+    write_pixel_format(e, p + 72, mode_bpp(e));
     Ret::V(DD_OK)
 }
 
@@ -420,7 +441,8 @@ fn surf_vtable(e: &mut Emu) -> u32 {
             ("GetOverlayPosition", 3, unimpl),
             ("GetPalette", 2, |_, _| Ret::V(0x8876_0367)),
             ("GetPixelFormat", 2, |e, a| {
-                write_pixel_format(e, a.get(1));
+                let bpp = e.dd.surfaces.get(&a.get(0)).map_or(4, |s| s.bpp);
+                write_pixel_format(e, a.get(1), bpp);
                 Ret::V(DD_OK)
             }),
             ("GetSurfaceDesc", 2, |e, a| {
@@ -435,7 +457,7 @@ fn surf_vtable(e: &mut Emu) -> u32 {
                 write_desc(e, a.get(2), &s, true);
                 if a.get(1) != 0 {
                     let (l, t) = (e.g.u32(a.get(1)), e.g.u32(a.get(1) + 4));
-                    e.g.w32(a.get(2) + 36, s.bits + t * s.pitch + l * 4);
+                    e.g.w32(a.get(2) + 36, s.bits + t * s.pitch + l * s.bpp);
                 }
                 Ret::V(DD_OK)
             }),
@@ -508,16 +530,16 @@ fn write_desc(e: &Emu, p: u32, s: &Surface, with_ptr: bool) {
         e.g.w32(p + 64, lo);
         e.g.w32(p + 68, hi);
     }
-    write_pixel_format(e, p + 72);
+    write_pixel_format(e, p + 72, s.bpp);
     e.g.w32(p + 104, s.caps);
 }
 
-fn make_surface(e: &mut Emu, w: u32, h: u32, caps: u32, primary: bool) -> u32 {
+fn make_surface(e: &mut Emu, w: u32, h: u32, caps: u32, primary: bool, bpp: u32) -> u32 {
     let vt = surf_vtable(e);
     let obj = new_object(e, vt, 16);
-    let pitch = w * 4;
+    let pitch = (w * bpp).div_ceil(4) * 4;
     let bits = e.alloc(pitch * h.max(1));
-    e.dd.surfaces.insert(obj, Surface { obj, width: w, height: h, pitch, bits, caps, refs: 1, primary, ..Default::default() });
+    e.dd.surfaces.insert(obj, Surface { obj, width: w, height: h, pitch, bits, caps, refs: 1, primary, bpp, ..Default::default() });
     obj
 }
 
@@ -543,16 +565,33 @@ fn dd_create_surface(e: &mut Emu, a: &Args) -> Ret {
     if w == 0 || h == 0 {
         return Ret::V(DDERR_INVALIDPARAMS);
     }
-    let obj = make_surface(e, w, h, caps, primary);
+    // pixel format: requested (DDSD_PIXELFORMAT) or the display mode's
+    let bpp = if flags & 0x1000 != 0 && !primary {
+        match e.g.u32(d + 72 + 12) {
+            16 => 2,
+            32 => 4,
+            other => {
+                e.log(&format!("CreateSurface: {other}-bit pixel format not supported"));
+                return Ret::V(DDERR_UNSUPPORTED);
+            }
+        }
+    } else {
+        mode_bpp(e)
+    };
+    if w as u64 * h as u64 * bpp as u64 > 64 << 20 {
+        e.log(&format!("CreateSurface: {w}x{h} (flags {flags:#x}, caps {caps:#x}) is too large"));
+        return Ret::V(0x8007_000E); // DDERR_OUTOFMEMORY
+    }
+    let obj = make_surface(e, w, h, caps, primary, bpp);
     if flags & 0x20 != 0 && caps & (DDSCAPS_FLIP | DDSCAPS_COMPLEX) != 0 {
-        let back = make_surface(e, w, h, (caps & !(DDSCAPS_FRONTBUFFER | DDSCAPS_PRIMARYSURFACE)) | DDSCAPS_BACKBUFFER, false);
+        let back = make_surface(e, w, h, (caps & !(DDSCAPS_FRONTBUFFER | DDSCAPS_PRIMARYSURFACE)) | DDSCAPS_BACKBUFFER, false, bpp);
         e.dd.surfaces.get_mut(&obj).unwrap().back = back;
     }
     if flags & 0x10000 != 0 {
         let ck = (e.g.u32(d + 64), e.g.u32(d + 68));
         e.dd.surfaces.get_mut(&obj).unwrap().ck_src = Some(ck);
     }
-    e.log(&format!("CreateSurface({w}x{h}, caps {caps:#x}{}) -> {obj:#x}", if primary { ", primary" } else { "" }));
+    e.log(&format!("CreateSurface({w}x{h}x{}, caps {caps:#x}{}) -> {obj:#x}", bpp * 8, if primary { ", primary" } else { "" }));
     e.g.w32(a.get(2), obj);
     Ret::V(DD_OK)
 }
@@ -603,6 +642,12 @@ fn blit(e: &Emu, dst: &Surface, dr: Rect, src: &Surface, sr: Rect, key: Option<(
     if dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 {
         return;
     }
+    if src.bpp != dst.bpp {
+        // the games blit between surfaces of one format; do not mix
+        return;
+    }
+    let bp = dst.bpp as i32;
+    let kmask: u32 = if bp == 2 { 0xFFFF } else { 0x00FF_FFFF };
     let same_size = dw == sw && dh == sh;
     let sbuf = e.g.slice(src.bits, (src.pitch * src.height) as usize).to_vec();
     for y in 0..dh {
@@ -622,7 +667,7 @@ fn blit(e: &Emu, dst: &Surface, dr: Rect, src: &Surface, sr: Rect, key: Option<(
             let x1 = dr.r.min(dst.width as i32);
             let sx0 = sr.l + (x0 - dr.l);
             if x1 > x0 && sx0 >= 0 && sx0 + (x1 - x0) <= src.width as i32 {
-                row[(x0 * 4) as usize..(x1 * 4) as usize].copy_from_slice(&srow[(sx0 * 4) as usize..((sx0 + x1 - x0) * 4) as usize]);
+                row[(x0 * bp) as usize..(x1 * bp) as usize].copy_from_slice(&srow[(sx0 * bp) as usize..((sx0 + x1 - x0) * bp) as usize]);
                 continue;
             }
         }
@@ -635,14 +680,14 @@ fn blit(e: &Emu, dst: &Surface, dr: Rect, src: &Surface, sr: Rect, key: Option<(
             if sx < 0 || sx >= src.width as i32 {
                 continue;
             }
-            let px = &srow[(sx * 4) as usize..(sx * 4 + 4) as usize];
+            let px = &srow[(sx * bp) as usize..(sx * bp + bp) as usize];
             if let Some((lo, hi)) = key {
-                let v = u32::from_le_bytes(px.try_into().unwrap()) & 0x00FF_FFFF;
-                if v >= lo & 0x00FF_FFFF && v <= hi & 0x00FF_FFFF {
+                let v = if bp == 2 { u16::from_le_bytes([px[0], px[1]]) as u32 } else { u32::from_le_bytes(px.try_into().unwrap()) } & kmask;
+                if v >= lo & kmask && v <= hi & kmask {
                     continue;
                 }
             }
-            row[(tx * 4) as usize..(tx * 4 + 4) as usize].copy_from_slice(px);
+            row[(tx * bp) as usize..(tx * bp + bp) as usize].copy_from_slice(px);
         }
     }
 }
@@ -654,10 +699,11 @@ fn fill(e: &Emu, dst: &Surface, r: Rect, color: u32) {
         return;
     }
     let px = color.to_le_bytes();
+    let bp = dst.bpp as usize;
     for y in r.t.max(0)..r.b.min(dst.height as i32) {
-        let row = e.g.slice_mut(dst.bits + y as u32 * dst.pitch + x0 as u32 * 4, ((x1 - x0) * 4) as usize);
-        for c in row.chunks_exact_mut(4) {
-            c.copy_from_slice(&px);
+        let row = e.g.slice_mut(dst.bits + y as u32 * dst.pitch + x0 as u32 * bp as u32, (x1 - x0) as usize * bp);
+        for c in row.chunks_exact_mut(bp) {
+            c.copy_from_slice(&px[..bp]);
         }
     }
 }
@@ -743,7 +789,28 @@ fn present(e: &mut Emu, primary: u32) {
         let cw = e.thread().u32(x86jit::abi::FPU_CW);
         e.log(&format!("frame {}: x87 control word {cw:#06x}", e.dd.frames));
     }
-    let frame = Frame { width: w, height: h, pixels: e.g.host_offset() + s.bits, pitch: s.pitch };
+    let frame = if s.bpp == 2 {
+        // R5G6B5 -> B8G8R8X8 for the host (bit replication keeps white white)
+        let mut buf = std::mem::take(&mut e.dd.present_buf);
+        buf.resize((w * h * 4) as usize, 0);
+        for y in 0..h {
+            let row = e.g.slice(s.bits + y * s.pitch, (w * 2) as usize);
+            let out = &mut buf[(y * w * 4) as usize..((y + 1) * w * 4) as usize];
+            for (px, o) in row.chunks_exact(2).zip(out.chunks_exact_mut(4)) {
+                let v = u16::from_le_bytes([px[0], px[1]]);
+                let (r, g, b) = ((v >> 11) & 31, (v >> 5) & 63, v & 31);
+                o[0] = ((b << 3) | (b >> 2)) as u8;
+                o[1] = ((g << 2) | (g >> 4)) as u8;
+                o[2] = ((r << 3) | (r >> 2)) as u8;
+                o[3] = 255;
+            }
+        }
+        let ptr = buf.as_ptr() as usize as u32;
+        e.dd.present_buf = buf;
+        Frame { width: w, height: h, pixels: ptr, pitch: w * 4 }
+    } else {
+        Frame { width: w, height: h, pixels: e.g.host_offset() + s.bits, pitch: s.pitch }
+    };
     e.host.present(&frame);
     // pace the game to the display: the next host call after a present waits for a frame
     e.thread().frame_pending = true;
