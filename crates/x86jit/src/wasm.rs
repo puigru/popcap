@@ -183,7 +183,7 @@ impl<'a> Emitter<'a> {
         // IR values never outlive their block: number them per block and reuse
         // a slot as soon as its value is dead (linear scan per value type).
         let mut slot_of: Vec<(usize, u32)> = vec![(0, 0); nv];
-        let mut max_slots = [0u32; 3];
+        let mut max_slots = [0u32; 4];
         let mut last_use: Vec<usize> = vec![usize::MAX; nv];
         for b in f.blocks.values() {
             for (k, i) in b.insts.iter().enumerate() {
@@ -194,8 +194,8 @@ impl<'a> Emitter<'a> {
             for u in Function::term_uses(&b.term) {
                 last_use[u.0 as usize] = b.insts.len();
             }
-            let mut free: [Vec<u32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-            let mut used = [0u32; 3];
+            let mut free: [Vec<u32>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+            let mut used = [0u32; 4];
             // slots released after instruction k
             let mut expiring: Vec<Vec<(usize, u32)>> = vec![Vec::new(); b.insts.len() + 1];
             for (k, i) in b.insts.iter().enumerate() {
@@ -205,6 +205,7 @@ impl<'a> Emitter<'a> {
                         Ty::I32 => 0,
                         Ty::I64 => 1,
                         Ty::F64 => 2,
+                        Ty::V128 => 3,
                     };
                     let s = free[t].pop().unwrap_or_else(|| {
                         used[t] += 1;
@@ -219,20 +220,20 @@ impl<'a> Emitter<'a> {
                     free[t].push(s);
                 }
             }
-            for t in 0..3 {
+            for t in 0..4 {
                 max_slots[t] = max_slots[t].max(used[t]);
             }
         }
         let mut locals: Vec<(u32, ValType)> = vec![(8 + 7 + 1 + 6 + max_slots[0], ValType::I32), (2 + max_slots[1], ValType::I64)];
-        if max_slots[2] > 0 {
-            locals.push((max_slots[2], ValType::F64));
-        }
-        // local index layout: [cpu][i32: regs flags pc tmps values][i64: 2 tmps, values][f64: values]
+        locals.push((max_slots[2], ValType::F64));
+        locals.push((max_slots[3], ValType::V128));
+        // local index layout: [cpu][i32: regs flags pc tmps values][i64: 2 tmps, values][f64: values][v128: values]
         let i32_values = reg_local + 8 + 7 + 1 + 6;
         let i64_start = i32_values + max_slots[0];
         let f64_start = i64_start + 2 + max_slots[1];
+        let v128_start = f64_start + max_slots[2];
         let tmp64 = i64_start;
-        let base = [i32_values, i64_start + 2, f64_start];
+        let base = [i32_values, i64_start + 2, f64_start, v128_start];
         let local_of: Vec<u32> = slot_of.into_iter().map(|(t, s)| base[t] + s).collect();
         Emitter {
             f,
@@ -674,11 +675,12 @@ impl<'a> Emitter<'a> {
                 }
                 self.set(*d);
             }
-            Inst::Select(d, _, c, a, b) => {
+            Inst::Select(d, ty, c, a, b) => {
                 self.get(*a);
                 self.get(*b);
                 self.get(*c);
-                self.e(I::Select);
+                // v128 needs the typed form
+                self.e(if *ty == Ty::V128 { I::TypedSelect(ValType::V128) } else { I::Select });
                 self.set(*d);
             }
             Inst::Load(d, ty, space, addr, off) => {
@@ -695,6 +697,7 @@ impl<'a> Emitter<'a> {
                         self.e(I::F64PromoteF32);
                     }
                     MemTy::F64 => self.e(I::F64Load(ma)),
+                    MemTy::V128 => self.e(I::V128Load(ma)),
                 }
                 self.set(*d);
             }
@@ -711,7 +714,108 @@ impl<'a> Emitter<'a> {
                         self.e(I::F32Store(ma));
                     }
                     MemTy::F64 => self.e(I::F64Store(ma)),
+                    MemTy::V128 => self.e(I::V128Store(ma)),
                 }
+            }
+            Inst::VConst(d, bytes) => {
+                self.e(I::V128Const(i128::from_le_bytes(*bytes)));
+                self.set(*d);
+            }
+            Inst::VBin(d, op, a, b) => {
+                self.get(*a);
+                self.get(*b);
+                self.e(vbin(*op));
+                self.set(*d);
+            }
+            Inst::VUn(d, op, a) => {
+                self.get(*a);
+                self.e(match op {
+                    VUnOp::Sqrt(Lane::F64) => I::F64x2Sqrt,
+                    VUnOp::Sqrt(_) => I::F32x4Sqrt,
+                    VUnOp::ConvertI32ToF32 => I::F32x4ConvertI32x4S,
+                    VUnOp::ConvertLowI32ToF64 => I::F64x2ConvertLowI32x4S,
+                    VUnOp::PromoteLowF32 => I::F64x2PromoteLowF32x4,
+                    VUnOp::DemoteF64Zero => I::F32x4DemoteF64x2Zero,
+                    VUnOp::TruncSatF32ToI32 => I::I32x4TruncSatF32x4S,
+                    VUnOp::TruncSatF64ToI32Zero => I::I32x4TruncSatF64x2SZero,
+                });
+                self.set(*d);
+            }
+            Inst::VSplat(d, lane, s) => {
+                self.get(*s);
+                match lane {
+                    Lane::I8 => self.e(I::I8x16Splat),
+                    Lane::I16 => self.e(I::I16x8Splat),
+                    Lane::I32 => self.e(I::I32x4Splat),
+                    Lane::I64 => self.e(I::I64x2Splat),
+                    Lane::F32 => {
+                        self.e(I::F32DemoteF64);
+                        self.e(I::F32x4Splat);
+                    }
+                    Lane::F64 => self.e(I::F64x2Splat),
+                }
+                self.set(*d);
+            }
+            Inst::VExtract(d, lane, i, v) => {
+                self.get(*v);
+                match lane {
+                    Lane::I8 => self.e(I::I8x16ExtractLaneU(*i)),
+                    Lane::I16 => self.e(I::I16x8ExtractLaneU(*i)),
+                    Lane::I32 => self.e(I::I32x4ExtractLane(*i)),
+                    Lane::I64 => self.e(I::I64x2ExtractLane(*i)),
+                    Lane::F32 => {
+                        self.e(I::F32x4ExtractLane(*i));
+                        self.e(I::F64PromoteF32);
+                    }
+                    Lane::F64 => self.e(I::F64x2ExtractLane(*i)),
+                }
+                self.set(*d);
+            }
+            Inst::VReplace(d, lane, i, v, s) => {
+                self.get(*v);
+                self.get(*s);
+                match lane {
+                    Lane::I8 => self.e(I::I8x16ReplaceLane(*i)),
+                    Lane::I16 => self.e(I::I16x8ReplaceLane(*i)),
+                    Lane::I32 => self.e(I::I32x4ReplaceLane(*i)),
+                    Lane::I64 => self.e(I::I64x2ReplaceLane(*i)),
+                    Lane::F32 => {
+                        self.e(I::F32DemoteF64);
+                        self.e(I::F32x4ReplaceLane(*i));
+                    }
+                    Lane::F64 => self.e(I::F64x2ReplaceLane(*i)),
+                }
+                self.set(*d);
+            }
+            Inst::VShuffle(d, lanes, a, b) => {
+                self.get(*a);
+                self.get(*b);
+                self.e(I::I8x16Shuffle(*lanes));
+                self.set(*d);
+            }
+            Inst::VShift(d, op, lane, v, c) => {
+                self.get(*v);
+                self.get(*c);
+                self.e(match (lane, op) {
+                    (Lane::I8, VShiftOp::Shl) => I::I8x16Shl,
+                    (Lane::I8, VShiftOp::ShrU) => I::I8x16ShrU,
+                    (Lane::I8, VShiftOp::ShrS) => I::I8x16ShrS,
+                    (Lane::I16, VShiftOp::Shl) => I::I16x8Shl,
+                    (Lane::I16, VShiftOp::ShrU) => I::I16x8ShrU,
+                    (Lane::I16, VShiftOp::ShrS) => I::I16x8ShrS,
+                    (Lane::I64, VShiftOp::Shl) => I::I64x2Shl,
+                    (Lane::I64, VShiftOp::ShrU) => I::I64x2ShrU,
+                    (Lane::I64, VShiftOp::ShrS) => I::I64x2ShrS,
+                    (_, VShiftOp::Shl) => I::I32x4Shl,
+                    (_, VShiftOp::ShrU) => I::I32x4ShrU,
+                    (_, VShiftOp::ShrS) => I::I32x4ShrS,
+                });
+                self.set(*d);
+            }
+            Inst::VBitmask(d, v) => {
+                self.get(*v);
+                self.e(I::I8x16Bitmask);
+                self.set(*d);
             }
             Inst::Helper(d, id, a, b) => {
                 self.store_state(opt::ALL_REGS);
@@ -1064,6 +1168,91 @@ impl<'a> Emitter<'a> {
         self.e(I::I32And);
         self.e(I::I32Eqz);
         self.e(I::LocalSet(self.flag(Flag::PF)));
+    }
+}
+
+fn vbin(op: VOp) -> I<'static> {
+    use Lane::*;
+    use VOp::*;
+    match op {
+        And => I::V128And,
+        Or => I::V128Or,
+        Xor => I::V128Xor,
+        AndNot => I::V128AndNot,
+        Add(I8) => I::I8x16Add,
+        Add(I16) => I::I16x8Add,
+        Add(I32) => I::I32x4Add,
+        Add(I64) => I::I64x2Add,
+        Add(F32) => I::F32x4Add,
+        Add(F64) => I::F64x2Add,
+        Sub(I8) => I::I8x16Sub,
+        Sub(I16) => I::I16x8Sub,
+        Sub(I32) => I::I32x4Sub,
+        Sub(I64) => I::I64x2Sub,
+        Sub(F32) => I::F32x4Sub,
+        Sub(F64) => I::F64x2Sub,
+        Mul(I16) => I::I16x8Mul,
+        Mul(I64) => I::I64x2Mul,
+        Mul(F32) => I::F32x4Mul,
+        Mul(F64) => I::F64x2Mul,
+        Mul(_) => I::I32x4Mul,
+        Div(F64) => I::F64x2Div,
+        Div(_) => I::F32x4Div,
+        AddSatS(I8) => I::I8x16AddSatS,
+        AddSatS(_) => I::I16x8AddSatS,
+        AddSatU(I8) => I::I8x16AddSatU,
+        AddSatU(_) => I::I16x8AddSatU,
+        SubSatS(I8) => I::I8x16SubSatS,
+        SubSatS(_) => I::I16x8SubSatS,
+        SubSatU(I8) => I::I8x16SubSatU,
+        SubSatU(_) => I::I16x8SubSatU,
+        AvgrU(I8) => I::I8x16AvgrU,
+        AvgrU(_) => I::I16x8AvgrU,
+        MinS(I8) => I::I8x16MinS,
+        MinS(I16) => I::I16x8MinS,
+        MinS(_) => I::I32x4MinS,
+        MinU(I8) => I::I8x16MinU,
+        MinU(I16) => I::I16x8MinU,
+        MinU(_) => I::I32x4MinU,
+        MaxS(I8) => I::I8x16MaxS,
+        MaxS(I16) => I::I16x8MaxS,
+        MaxS(_) => I::I32x4MaxS,
+        MaxU(I8) => I::I8x16MaxU,
+        MaxU(I16) => I::I16x8MaxU,
+        MaxU(_) => I::I32x4MaxU,
+        PMin(F64) => I::F64x2PMin,
+        PMin(_) => I::F32x4PMin,
+        PMax(F64) => I::F64x2PMax,
+        PMax(_) => I::F32x4PMax,
+        Eq(I8) => I::I8x16Eq,
+        Eq(I16) => I::I16x8Eq,
+        Eq(I32) => I::I32x4Eq,
+        Eq(I64) => I::I64x2Eq,
+        Eq(F32) => I::F32x4Eq,
+        Eq(F64) => I::F64x2Eq,
+        Ne(F64) => I::F64x2Ne,
+        Ne(F32) => I::F32x4Ne,
+        Ne(I8) => I::I8x16Ne,
+        Ne(I16) => I::I16x8Ne,
+        Ne(I64) => I::I64x2Ne,
+        Ne(_) => I::I32x4Ne,
+        GtS(I8) => I::I8x16GtS,
+        GtS(I16) => I::I16x8GtS,
+        GtS(I64) => I::I64x2GtS,
+        GtS(_) => I::I32x4GtS,
+        Lt(F64) => I::F64x2Lt,
+        Lt(_) => I::F32x4Lt,
+        Le(F64) => I::F64x2Le,
+        Le(_) => I::F32x4Le,
+        NarrowS(I16) => I::I8x16NarrowI16x8S,
+        NarrowS(_) => I::I16x8NarrowI32x4S,
+        NarrowU(I16) => I::I8x16NarrowI16x8U,
+        NarrowU(_) => I::I16x8NarrowI32x4U,
+        ExtMulLowS => I::I32x4ExtMulLowI16x8S,
+        ExtMulHighS => I::I32x4ExtMulHighI16x8S,
+        ExtMulLowU => I::I32x4ExtMulLowI16x8U,
+        ExtMulHighU => I::I32x4ExtMulHighI16x8U,
+        DotI16 => I::I32x4DotI16x8S,
     }
 }
 

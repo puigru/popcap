@@ -11,6 +11,8 @@ pub enum Ty {
     I32,
     I64,
     F64,
+    /// 128-bit vector (SSE/SSE2 registers; MMX values in the low 64 bits)
+    V128,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +127,8 @@ pub enum MemTy {
     I64,
     F32,
     F64,
+    /// 16 bytes
+    V128,
 }
 
 impl MemTy {
@@ -132,9 +136,108 @@ impl MemTy {
         match self {
             MemTy::I64 => Ty::I64,
             MemTy::F32 | MemTy::F64 => Ty::F64,
+            MemTy::V128 => Ty::V128,
             _ => Ty::I32,
         }
     }
+}
+
+/// Lane shape of a vector operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    I8,
+    I16,
+    I32,
+    I64,
+    F32,
+    F64,
+}
+
+impl Lane {
+    pub fn count(self) -> u8 {
+        match self {
+            Lane::I8 => 16,
+            Lane::I16 => 8,
+            Lane::I32 | Lane::F32 => 4,
+            Lane::I64 | Lane::F64 => 2,
+        }
+    }
+    pub fn bits(self) -> u32 {
+        128 / self.count() as u32
+    }
+    /// type of one lane as a scalar IR value (f32 lanes are carried as f64)
+    pub fn scalar_ty(self) -> Ty {
+        match self {
+            Lane::I8 | Lane::I16 | Lane::I32 => Ty::I32,
+            Lane::I64 => Ty::I64,
+            Lane::F32 | Lane::F64 => Ty::F64,
+        }
+    }
+}
+
+/// Binary vector operations (they map one-to-one onto WebAssembly SIMD).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VOp {
+    And,
+    Or,
+    Xor,
+    /// a & !b
+    AndNot,
+    Add(Lane),
+    Sub(Lane),
+    /// lane-wise multiply (I16, I32, F32, F64)
+    Mul(Lane),
+    Div(Lane),
+    AddSatS(Lane),
+    AddSatU(Lane),
+    SubSatS(Lane),
+    SubSatU(Lane),
+    /// rounding average of unsigned lanes (I8, I16)
+    AvgrU(Lane),
+    MinS(Lane),
+    MinU(Lane),
+    MaxS(Lane),
+    MaxU(Lane),
+    /// float lanes: b < a ? b : a  /  a < b ? b : a  (WebAssembly pmin/pmax)
+    PMin(Lane),
+    PMax(Lane),
+    /// all-ones lanes where the comparison holds
+    Eq(Lane),
+    Ne(Lane),
+    GtS(Lane),
+    Lt(Lane),
+    Le(Lane),
+    /// narrow lanes of the wider shape "Lane" from a then b, saturating
+    NarrowS(Lane),
+    NarrowU(Lane),
+    /// i32x4 products of the low/high i16 halves
+    ExtMulLowS,
+    ExtMulHighS,
+    ExtMulLowU,
+    ExtMulHighU,
+    /// pmaddwd: i32x4 sums of adjacent i16 products
+    DotI16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VUnOp {
+    Sqrt(Lane),
+    /// i32x4 -> f32x4 / f64x2 (low two lanes)
+    ConvertI32ToF32,
+    ConvertLowI32ToF64,
+    /// f32x4 -> f64x2 (low two lanes), f64x2 -> f32x4 (high lanes zero)
+    PromoteLowF32,
+    DemoteF64Zero,
+    /// f32x4 / f64x2 -> i32x4 truncating, saturating (NaN -> 0)
+    TruncSatF32ToI32,
+    TruncSatF64ToI32Zero,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VShiftOp {
+    Shl,
+    ShrU,
+    ShrS,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +298,22 @@ pub enum Inst {
     /// single store at start).  If the page holds translated code, the runtime
     /// discards those translations and execution continues at "next".
     Smc { start: V, end: Option<V>, next: u32 },
+    /// 128-bit constant
+    VConst(V, [u8; 16]),
+    VBin(V, VOp, V, V),
+    VUn(V, VUnOp, V),
+    /// every lane = scalar (I8/I16/I32 lanes from an i32, I64 from i64, F32/F64 from f64)
+    VSplat(V, Lane, V),
+    /// one lane as a scalar (I8/I16 zero-extended; F32 promoted to f64)
+    VExtract(V, Lane, u8, V),
+    /// copy of the vector with one lane replaced by a scalar
+    VReplace(V, Lane, u8, V, V),
+    /// bytes picked from the 32-byte concatenation a ++ b
+    VShuffle(V, [u8; 16], V, V),
+    /// lane shift by an i32 count taken modulo the lane width
+    VShift(V, VShiftOp, Lane, V, V),
+    /// most significant bit of each byte -> i32
+    VBitmask(V, V),
 }
 
 impl Inst {
@@ -203,6 +322,8 @@ impl Inst {
         match self {
             I32(d, _) | I64(d, _) | F64(d, _) | GetReg(d, _) | GetFlag(d, _) | Bin(d, ..) | Bin64(d, ..) | Un(d, ..)
             | Cvt(d, ..) | FBin(d, ..) | FUn(d, ..) | FCmp(d, ..) | Select(d, ..) | Load(d, ..) => Some(*d),
+            VConst(d, _) | VBin(d, ..) | VUn(d, ..) | VSplat(d, ..) | VExtract(d, ..) | VReplace(d, ..) | VShuffle(d, ..)
+            | VShift(d, ..) | VBitmask(d, _) => Some(*d),
             Helper(d, ..) => *d,
             SetReg(..) | SetFlag(..) | Store(..) | Guard(..) | StrOp { .. } | Smc { .. } => None,
         }
@@ -225,6 +346,11 @@ impl Inst {
                 v.extend(end);
                 v
             }
+            VConst(..) => vec![],
+            VBin(_, _, a, b) | VShuffle(_, _, a, b) => vec![*a, *b],
+            VUn(_, _, a) | VSplat(_, _, a) | VExtract(_, _, _, a) | VBitmask(_, a) => vec![*a],
+            VReplace(_, _, _, a, s) => vec![*a, *s],
+            VShift(_, _, _, a, c) => vec![*a, *c],
         }
     }
 
@@ -282,6 +408,16 @@ impl Inst {
                 if let Some(e) = end {
                     *e = f(*e);
                 }
+            }
+            VConst(d, _) => *d = f(*d),
+            VBin(d, _, a, b) | VShuffle(d, _, a, b) | VReplace(d, _, _, a, b) | VShift(d, _, _, a, b) => {
+                *d = f(*d);
+                *a = f(*a);
+                *b = f(*b);
+            }
+            VUn(d, _, a) | VSplat(d, _, a) | VExtract(d, _, _, a) | VBitmask(d, a) => {
+                *d = f(*d);
+                *a = f(*a);
             }
         }
     }

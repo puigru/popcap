@@ -23,7 +23,7 @@ use crate::Options;
 
 /// clang arguments (after "clang") to compile "<in>.ll" to a wasm object.
 pub const CLANG_ARGS: &[&str] =
-    &["--target=wasm32", "-O2", "-mtail-call", "-mbulk-memory", "-mnontrapping-fptoint", "-msign-ext", "-Wno-override-module", "-c"];
+    &["--target=wasm32", "-O2", "-mtail-call", "-mbulk-memory", "-mnontrapping-fptoint", "-msign-ext", "-msimd128", "-Wno-override-module", "-c"];
 
 /// wasm-ld arguments that link the object into a module importing the
 /// runtime's memory ("env"."memory") and function table
@@ -112,7 +112,52 @@ miss:
     for (name, f) in funcs {
         out.push_str(&Emitter::new(f, opts).emit(name));
     }
+    out.push_str(&intrinsic_declarations(&out));
     out
+}
+
+/// "declare" lines for every @llvm.* intrinsic called in "text" that the
+/// prelude does not declare (the vector intrinsics depend on lane shapes).
+fn intrinsic_declarations(text: &str) -> String {
+    let mut seen = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let Some(at) = line.find("call ") else { continue };
+        let rest = &line[at + 5..];
+        let Some(sym) = rest.find(" @llvm.") else { continue };
+        let ret = &rest[..sym];
+        let after = &rest[sym + 2..];
+        let Some(paren) = after.find('(') else { continue };
+        let name = &after[..paren];
+        if PRELUDE.contains(&format!("@{name}(")) || seen.contains_key(name) {
+            continue;
+        }
+        // argument types: split the list at top-level commas, keep each type
+        let args = &after[paren + 1..after.rfind(')').unwrap_or(after.len())];
+        let mut types = Vec::new();
+        let (mut depth, mut start) = (0i32, 0usize);
+        let bytes = args.as_bytes();
+        for i in 0..=bytes.len() {
+            let c = if i < bytes.len() { bytes[i] } else { b',' };
+            match c {
+                b'<' => depth += 1,
+                b'>' => depth -= 1,
+                b',' if depth == 0 => {
+                    let arg = args[start..i].trim();
+                    let ty = if arg.starts_with('<') { &arg[..arg.find('>').unwrap() + 1] } else { arg.split(' ').next().unwrap_or("") };
+                    types.push(ty.to_string());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        seen.insert(name.to_string(), format!("declare {ret} @{name}({})", types.join(", ")));
+    }
+    let mut s = String::new();
+    for d in seen.values() {
+        s.push_str(d);
+        s.push('\n');
+    }
+    s
 }
 
 const PRELUDE: &str = r#"target triple = "wasm32-unknown-unknown"
@@ -149,7 +194,37 @@ fn ty(t: Ty) -> &'static str {
         Ty::I32 => "i32",
         Ty::I64 => "i64",
         Ty::F64 => "double",
+        Ty::V128 => "<2 x i64>",
     }
+}
+
+/// LLVM vector type of a lane shape.
+fn vty(l: Lane) -> &'static str {
+    match l {
+        Lane::I8 => "<16 x i8>",
+        Lane::I16 => "<8 x i16>",
+        Lane::I32 => "<4 x i32>",
+        Lane::I64 => "<2 x i64>",
+        Lane::F32 => "<4 x float>",
+        Lane::F64 => "<2 x double>",
+    }
+}
+fn elem(l: Lane) -> &'static str {
+    match l {
+        Lane::I8 => "i8",
+        Lane::I16 => "i16",
+        Lane::I32 => "i32",
+        Lane::I64 => "i64",
+        Lane::F32 => "float",
+        Lane::F64 => "double",
+    }
+}
+fn is_float(l: Lane) -> bool {
+    matches!(l, Lane::F32 | Lane::F64)
+}
+/// <n x i32> constant mask "<i32 a, i32 b, ...>"
+fn mask(ix: &[u32]) -> String {
+    format!("<{}>", ix.iter().map(|i| format!("i32 {i}")).collect::<Vec<_>>().join(", "))
 }
 
 fn v(x: V) -> String {
@@ -597,6 +672,7 @@ impl<'a> Emitter<'a> {
                         self.l(&format!("{d} = fpext float {t} to double"));
                     }
                     MemTy::F64 => self.l(&format!("{d} = load double, ptr {p}, align 1")),
+                    MemTy::V128 => self.l(&format!("{d} = load <2 x i64>, ptr {p}, align 1")),
                 }
             }
             Inst::Store(mt, space, addr, off, val) => {
@@ -617,7 +693,86 @@ impl<'a> Emitter<'a> {
                         self.l(&format!("store float {t}, ptr {p}, align 1"));
                     }
                     MemTy::F64 => self.l(&format!("store double {x}, ptr {p}, align 1")),
+                    MemTy::V128 => self.l(&format!("store <2 x i64> {x}, ptr {p}, align 1")),
                 }
+            }
+            Inst::VConst(d, bytes) => {
+                let lo = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as i64;
+                let hi = u64::from_le_bytes(bytes[8..].try_into().unwrap()) as i64;
+                self.l(&format!("{} = or <2 x i64> <i64 {lo}, i64 {hi}>, zeroinitializer", v(*d)));
+            }
+            Inst::VBin(d, op, a, b) => self.vbin(*d, *op, *a, *b),
+            Inst::VUn(d, op, a) => self.vun(*d, *op, *a),
+            Inst::VSplat(d, lane, s) => {
+                let sc = self.lane_scalar(*lane, &v(*s));
+                let (t, e) = (vty(*lane), elem(*lane));
+                let ins = self.tmp();
+                self.l(&format!("{ins} = insertelement {t} poison, {e} {sc}, i32 0"));
+                let sp = self.tmp();
+                self.l(&format!("{sp} = shufflevector {t} {ins}, {t} poison, <{} x i32> zeroinitializer", lane.count()));
+                self.l(&format!("{} = bitcast {t} {sp} to <2 x i64>", v(*d)));
+            }
+            Inst::VExtract(d, lane, i, x) => {
+                let a = self.as_lanes(*lane, &v(*x));
+                let e = self.tmp();
+                self.l(&format!("{e} = extractelement {} {a}, i32 {i}", vty(*lane)));
+                let d = v(*d);
+                match lane {
+                    Lane::I8 | Lane::I16 => self.l(&format!("{d} = zext {} {e} to i32", elem(*lane))),
+                    Lane::F32 => self.l(&format!("{d} = fpext float {e} to double")),
+                    _ => self.l(&format!("{d} = bitcast {} {e} to {}", elem(*lane), elem(*lane))),
+                }
+            }
+            Inst::VReplace(d, lane, i, x, s) => {
+                let a = self.as_lanes(*lane, &v(*x));
+                let sc = self.lane_scalar(*lane, &v(*s));
+                let r = self.tmp();
+                self.l(&format!("{r} = insertelement {} {a}, {} {sc}, i32 {i}", vty(*lane), elem(*lane)));
+                self.l(&format!("{} = bitcast {} {r} to <2 x i64>", v(*d), vty(*lane)));
+            }
+            Inst::VShuffle(d, lanes, a, b) => {
+                let (x, y) = (self.as_lanes(Lane::I8, &v(*a)), self.as_lanes(Lane::I8, &v(*b)));
+                let m: Vec<u32> = lanes.iter().map(|&l| l as u32).collect();
+                let r = self.tmp();
+                self.l(&format!("{r} = shufflevector <16 x i8> {x}, <16 x i8> {y}, <16 x i32> {}", mask(&m)));
+                self.l(&format!("{} = bitcast <16 x i8> {r} to <2 x i64>", v(*d)));
+            }
+            Inst::VShift(d, op, lane, x, c) => {
+                // the count is taken modulo the lane width (WebAssembly semantics)
+                let a = self.as_lanes(*lane, &v(*x));
+                let bits = lane.bits();
+                let m = self.tmp();
+                self.l(&format!("{m} = and i32 {}, {}", v(*c), bits - 1));
+                let e = elem(*lane);
+                let cnt = if bits == 32 {
+                    m
+                } else {
+                    let t = self.tmp();
+                    let ext = if bits == 64 { "zext" } else { "trunc" };
+                    self.l(&format!("{t} = {ext} i32 {m} to {e}"));
+                    t
+                };
+                let t = vty(*lane);
+                let ins = self.tmp();
+                self.l(&format!("{ins} = insertelement {t} poison, {e} {cnt}, i32 0"));
+                let sp = self.tmp();
+                self.l(&format!("{sp} = shufflevector {t} {ins}, {t} poison, <{} x i32> zeroinitializer", lane.count()));
+                let name = match op {
+                    VShiftOp::Shl => "shl",
+                    VShiftOp::ShrU => "lshr",
+                    VShiftOp::ShrS => "ashr",
+                };
+                let r = self.tmp();
+                self.l(&format!("{r} = {name} {t} {a}, {sp}"));
+                self.l(&format!("{} = bitcast {t} {r} to <2 x i64>", v(*d)));
+            }
+            Inst::VBitmask(d, x) => {
+                let a = self.as_lanes(Lane::I8, &v(*x));
+                let c = self.tmp();
+                self.l(&format!("{c} = icmp slt <16 x i8> {a}, zeroinitializer"));
+                let bm = self.tmp();
+                self.l(&format!("{bm} = bitcast <16 x i1> {c} to i16"));
+                self.l(&format!("{} = zext i16 {bm} to i32", v(*d)));
             }
             Inst::Helper(d, id, a, b) => {
                 self.store_state(opt::ALL_REGS);
@@ -642,6 +797,251 @@ impl<'a> Emitter<'a> {
             }
             Inst::StrOp { kind, width, rep, fs_src } => self.strop(*kind, *width, *rep, *fs_src),
             Inst::Smc { start, end, next } => self.smc(*start, *end, *next),
+        }
+    }
+
+    /// The value "x" (a <2 x i64>) viewed as the lane shape "l".
+    fn as_lanes(&mut self, l: Lane, x: &str) -> String {
+        if l == Lane::I64 {
+            return x.to_string();
+        }
+        let t = self.tmp();
+        self.l(&format!("{t} = bitcast <2 x i64> {x} to {}", vty(l)));
+        t
+    }
+    /// A scalar IR value converted to one lane element.
+    fn lane_scalar(&mut self, l: Lane, s: &str) -> String {
+        match l {
+            Lane::I8 | Lane::I16 => {
+                let t = self.tmp();
+                self.l(&format!("{t} = trunc i32 {s} to {}", elem(l)));
+                t
+            }
+            Lane::F32 => {
+                let t = self.tmp();
+                self.l(&format!("{t} = fptrunc double {s} to float"));
+                t
+            }
+            _ => s.to_string(),
+        }
+    }
+    fn ret_lanes(&mut self, d: V, l: Lane, r: &str) {
+        self.l(&format!("{} = bitcast {} {r} to <2 x i64>", v(d), vty(l)));
+    }
+    /// vector result of an intrinsic "name" applied to (a, b) of shape l
+    fn vcall2(&mut self, d: V, l: Lane, name: &str, a: V, b: V) {
+        let (x, y) = (self.as_lanes(l, &v(a)), self.as_lanes(l, &v(b)));
+        let t = vty(l);
+        let r = self.tmp();
+        self.l(&format!("{r} = call {t} @llvm.{name}.v{}{}({t} {x}, {t} {y})", l.count(), elem(l).replace("float", "f32").replace("double", "f64")));
+        self.ret_lanes(d, l, &r);
+    }
+    /// clamp lanes of shape "wide" (I16/I32) to [lo, hi] and truncate: a ++ b
+    fn narrow(&mut self, d: V, wide: Lane, signed: bool, a: V, b: V) {
+        let (x, y) = (self.as_lanes(wide, &v(a)), self.as_lanes(wide, &v(b)));
+        let n = wide.count() as u32;
+        let (we, ne, lo, hi) = match (wide, signed) {
+            (Lane::I16, true) => ("i16", "i8", -128i64, 127i64),
+            (Lane::I16, false) => ("i16", "i8", 0, 255),
+            (_, true) => ("i32", "i16", -32768, 32767),
+            (_, false) => ("i32", "i16", 0, 65535),
+        };
+        let cat = self.tmp();
+        let idx: Vec<u32> = (0..2 * n).collect();
+        self.l(&format!("{cat} = shufflevector <{n} x {we}> {x}, <{n} x {we}> {y}, <{} x i32> {}", 2 * n, mask(&idx)));
+        let w2 = format!("<{} x {we}>", 2 * n);
+        let splat = |c: i64| format!("<{}>", (0..2 * n).map(|_| format!("{we} {c}")).collect::<Vec<_>>().join(", "));
+        let mx = self.tmp();
+        self.l(&format!("{mx} = call {w2} @llvm.smax.v{}{we}({w2} {cat}, {w2} {})", 2 * n, splat(lo)));
+        let mn = self.tmp();
+        self.l(&format!("{mn} = call {w2} @llvm.smin.v{}{we}({w2} {mx}, {w2} {})", 2 * n, splat(hi)));
+        let tr = self.tmp();
+        self.l(&format!("{tr} = trunc {w2} {mn} to <{} x {ne}>", 2 * n));
+        self.l(&format!("{} = bitcast <{} x {ne}> {tr} to <2 x i64>", v(d), 2 * n));
+    }
+    /// i32x4 products of the low or high i16 halves of a and b
+    fn extmul(&mut self, d: V, high: bool, signed: bool, a: V, b: V) {
+        let (x, y) = (self.as_lanes(Lane::I16, &v(a)), self.as_lanes(Lane::I16, &v(b)));
+        let idx: Vec<u32> = if high { vec![4, 5, 6, 7] } else { vec![0, 1, 2, 3] };
+        let ext = if signed { "sext" } else { "zext" };
+        let mut halves = Vec::new();
+        for s in [x, y] {
+            let h = self.tmp();
+            self.l(&format!("{h} = shufflevector <8 x i16> {s}, <8 x i16> poison, <4 x i32> {}", mask(&idx)));
+            let e = self.tmp();
+            self.l(&format!("{e} = {ext} <4 x i16> {h} to <4 x i32>"));
+            halves.push(e);
+        }
+        let r = self.tmp();
+        self.l(&format!("{r} = mul <4 x i32> {}, {}", halves[0], halves[1]));
+        self.ret_lanes(d, Lane::I32, &r);
+    }
+    fn vbin(&mut self, d: V, op: VOp, a: V, b: V) {
+        use VOp::*;
+        let simple = |l: Lane, int: &'static str, fl: &'static str| (l, if is_float(l) { fl } else { int });
+        let arith = match op {
+            And => Some((Lane::I64, "and")),
+            Or => Some((Lane::I64, "or")),
+            Xor => Some((Lane::I64, "xor")),
+            Add(l) => Some(simple(l, "add", "fadd")),
+            Sub(l) => Some(simple(l, "sub", "fsub")),
+            Mul(l) => Some(simple(l, "mul", "fmul")),
+            Div(l) => Some((l, "fdiv")),
+            _ => None,
+        };
+        if let Some((l, name)) = arith {
+            let (x, y) = (self.as_lanes(l, &v(a)), self.as_lanes(l, &v(b)));
+            let r = self.tmp();
+            self.l(&format!("{r} = {name} {} {x}, {y}", vty(l)));
+            return self.ret_lanes(d, l, &r);
+        }
+        let cmp = match op {
+            Eq(l) => Some((l, if is_float(l) { "fcmp oeq" } else { "icmp eq" })),
+            Ne(l) => Some((l, if is_float(l) { "fcmp une" } else { "icmp ne" })),
+            GtS(l) => Some((l, "icmp sgt")),
+            Lt(l) => Some((l, "fcmp olt")),
+            Le(l) => Some((l, "fcmp ole")),
+            _ => None,
+        };
+        if let Some((l, pred)) = cmp {
+            let (x, y) = (self.as_lanes(l, &v(a)), self.as_lanes(l, &v(b)));
+            let c = self.tmp();
+            self.l(&format!("{c} = {pred} {} {x}, {y}", vty(l)));
+            let n = l.count();
+            let ie = match l {
+                Lane::F32 => "i32",
+                Lane::F64 => "i64",
+                _ => elem(l),
+            };
+            let r = self.tmp();
+            self.l(&format!("{r} = sext <{n} x i1> {c} to <{n} x {ie}>"));
+            self.l(&format!("{} = bitcast <{n} x {ie}> {r} to <2 x i64>", v(d)));
+            return;
+        }
+        match op {
+            AndNot => {
+                let n = self.tmp();
+                self.l(&format!("{n} = xor <2 x i64> {}, <i64 -1, i64 -1>", v(b)));
+                self.l(&format!("{} = and <2 x i64> {}, {n}", v(d), v(a)));
+            }
+            AddSatS(l) => self.vcall2(d, l, "sadd.sat", a, b),
+            AddSatU(l) => self.vcall2(d, l, "uadd.sat", a, b),
+            SubSatS(l) => self.vcall2(d, l, "ssub.sat", a, b),
+            SubSatU(l) => self.vcall2(d, l, "usub.sat", a, b),
+            MinS(l) => self.vcall2(d, l, "smin", a, b),
+            MinU(l) => self.vcall2(d, l, "umin", a, b),
+            MaxS(l) => self.vcall2(d, l, "smax", a, b),
+            MaxU(l) => self.vcall2(d, l, "umax", a, b),
+            AvgrU(l) => {
+                // (a + b + 1) >> 1 in twice the width
+                let (x, y) = (self.as_lanes(l, &v(a)), self.as_lanes(l, &v(b)));
+                let n = l.count();
+                let (e, w) = if l == Lane::I8 { ("i8", "i16") } else { ("i16", "i32") };
+                let (xe, ye) = (self.tmp(), self.tmp());
+                self.l(&format!("{xe} = zext <{n} x {e}> {x} to <{n} x {w}>"));
+                self.l(&format!("{ye} = zext <{n} x {e}> {y} to <{n} x {w}>"));
+                let s = self.tmp();
+                self.l(&format!("{s} = add <{n} x {w}> {xe}, {ye}"));
+                let ones = format!("<{}>", (0..n).map(|_| format!("{w} 1")).collect::<Vec<_>>().join(", "));
+                let s1 = self.tmp();
+                self.l(&format!("{s1} = add <{n} x {w}> {s}, {ones}"));
+                let h = self.tmp();
+                self.l(&format!("{h} = lshr <{n} x {w}> {s1}, {ones}"));
+                let t = self.tmp();
+                self.l(&format!("{t} = trunc <{n} x {w}> {h} to <{n} x {e}>"));
+                self.ret_lanes(d, l, &t);
+            }
+            PMin(l) | PMax(l) => {
+                // pmin(a, b) = b < a ? b : a;  pmax(a, b) = a < b ? b : a
+                let (x, y) = (self.as_lanes(l, &v(a)), self.as_lanes(l, &v(b)));
+                let t = vty(l);
+                let c = self.tmp();
+                if matches!(op, PMin(_)) {
+                    self.l(&format!("{c} = fcmp olt {t} {y}, {x}"));
+                } else {
+                    self.l(&format!("{c} = fcmp olt {t} {x}, {y}"));
+                }
+                let r = self.tmp();
+                self.l(&format!("{r} = select <{} x i1> {c}, {t} {y}, {t} {x}", l.count()));
+                self.ret_lanes(d, l, &r);
+            }
+            NarrowS(l) => self.narrow(d, l, true, a, b),
+            NarrowU(l) => self.narrow(d, l, false, a, b),
+            ExtMulLowS => self.extmul(d, false, true, a, b),
+            ExtMulHighS => self.extmul(d, true, true, a, b),
+            ExtMulLowU => self.extmul(d, false, false, a, b),
+            ExtMulHighU => self.extmul(d, true, false, a, b),
+            DotI16 => {
+                let (x, y) = (self.as_lanes(Lane::I16, &v(a)), self.as_lanes(Lane::I16, &v(b)));
+                let (xe, ye) = (self.tmp(), self.tmp());
+                self.l(&format!("{xe} = sext <8 x i16> {x} to <8 x i32>"));
+                self.l(&format!("{ye} = sext <8 x i16> {y} to <8 x i32>"));
+                let p = self.tmp();
+                self.l(&format!("{p} = mul <8 x i32> {xe}, {ye}"));
+                let (ev, od) = (self.tmp(), self.tmp());
+                self.l(&format!("{ev} = shufflevector <8 x i32> {p}, <8 x i32> poison, <4 x i32> {}", mask(&[0, 2, 4, 6])));
+                self.l(&format!("{od} = shufflevector <8 x i32> {p}, <8 x i32> poison, <4 x i32> {}", mask(&[1, 3, 5, 7])));
+                let r = self.tmp();
+                self.l(&format!("{r} = add <4 x i32> {ev}, {od}"));
+                self.ret_lanes(d, Lane::I32, &r);
+            }
+            _ => unreachable!("vector op {op:?}"),
+        }
+    }
+    fn vun(&mut self, d: V, op: VUnOp, a: V) {
+        match op {
+            VUnOp::Sqrt(l) => {
+                let x = self.as_lanes(l, &v(a));
+                let t = vty(l);
+                let r = self.tmp();
+                let suffix = if l == Lane::F64 { "v2f64" } else { "v4f32" };
+                self.l(&format!("{r} = call {t} @llvm.sqrt.{suffix}({t} {x})"));
+                self.ret_lanes(d, l, &r);
+            }
+            VUnOp::ConvertI32ToF32 => {
+                let x = self.as_lanes(Lane::I32, &v(a));
+                let r = self.tmp();
+                self.l(&format!("{r} = sitofp <4 x i32> {x} to <4 x float>"));
+                self.ret_lanes(d, Lane::F32, &r);
+            }
+            VUnOp::ConvertLowI32ToF64 => {
+                let x = self.as_lanes(Lane::I32, &v(a));
+                let lo = self.tmp();
+                self.l(&format!("{lo} = shufflevector <4 x i32> {x}, <4 x i32> poison, <2 x i32> {}", mask(&[0, 1])));
+                let r = self.tmp();
+                self.l(&format!("{r} = sitofp <2 x i32> {lo} to <2 x double>"));
+                self.ret_lanes(d, Lane::F64, &r);
+            }
+            VUnOp::PromoteLowF32 => {
+                let x = self.as_lanes(Lane::F32, &v(a));
+                let lo = self.tmp();
+                self.l(&format!("{lo} = shufflevector <4 x float> {x}, <4 x float> poison, <2 x i32> {}", mask(&[0, 1])));
+                let r = self.tmp();
+                self.l(&format!("{r} = fpext <2 x float> {lo} to <2 x double>"));
+                self.ret_lanes(d, Lane::F64, &r);
+            }
+            VUnOp::DemoteF64Zero => {
+                let x = self.as_lanes(Lane::F64, &v(a));
+                let t = self.tmp();
+                self.l(&format!("{t} = fptrunc <2 x double> {x} to <2 x float>"));
+                let r = self.tmp();
+                self.l(&format!("{r} = shufflevector <2 x float> {t}, <2 x float> zeroinitializer, <4 x i32> {}", mask(&[0, 1, 2, 3])));
+                self.ret_lanes(d, Lane::F32, &r);
+            }
+            VUnOp::TruncSatF32ToI32 => {
+                let x = self.as_lanes(Lane::F32, &v(a));
+                let r = self.tmp();
+                self.l(&format!("{r} = call <4 x i32> @llvm.fptosi.sat.v4i32.v4f32(<4 x float> {x})"));
+                self.ret_lanes(d, Lane::I32, &r);
+            }
+            VUnOp::TruncSatF64ToI32Zero => {
+                let x = self.as_lanes(Lane::F64, &v(a));
+                let t = self.tmp();
+                self.l(&format!("{t} = call <2 x i32> @llvm.fptosi.sat.v2i32.v2f64(<2 x double> {x})"));
+                let r = self.tmp();
+                self.l(&format!("{r} = shufflevector <2 x i32> {t}, <2 x i32> zeroinitializer, <4 x i32> {}", mask(&[0, 1, 2, 3])));
+                self.ret_lanes(d, Lane::I32, &r);
+            }
         }
     }
 

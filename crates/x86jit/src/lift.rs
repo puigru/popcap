@@ -8,6 +8,8 @@ use crate::abi::{self, helper, Flag, ALL_FLAGS};
 use crate::cfg::FunctionCfg;
 use crate::ir::*;
 
+mod simd;
+
 const EAX: u8 = 0;
 const ECX: u8 = 1;
 const EDX: u8 = 2;
@@ -804,6 +806,13 @@ fn unimplemented(b: &mut Builder, addr: u32) -> Term {
 
 /// Lift one instruction.  Returns a terminator if the instruction ends the block.
 fn lift_insn(b: &mut Builder, ins: &Instruction, cfg: &FunctionCfg) -> Option<Term> {
+    // MMX / SSE / SSE2
+    if simd::is_simd(ins) {
+        return match simd::lift(b, ins) {
+            Some(()) => None,
+            None => Some(unimplemented(b, ins.ip32())),
+        };
+    }
     let next = ins.next_ip32();
     let mut o = Ops::new(ins);
     let w0 = if ins.op_count() > 0 { op_width(ins, 0) } else { 32 };

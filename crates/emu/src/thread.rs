@@ -105,6 +105,7 @@ impl Thread {
             wait_gen: 0,
         };
         t.set_u32(abi::FPU_CW, 0x27F);
+        t.set_u32(abi::CPU_MXCSR, 0x1F80);
         t.set_u32(abi::CPU_BUDGET, 100_000);
         t.set_u32(abi::CPU_FS_BASE, teb);
         t

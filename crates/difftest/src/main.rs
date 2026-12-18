@@ -298,6 +298,209 @@ fn g_stack(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
         _ => { a.push(r.val() as i32)?; a.pop(r.pick(&R32)) }
     }
 }
+// ------------------------------------------------------------- MMX / SSE
+// Vectors are loaded from the data area (16-byte aligned offsets), one
+// instruction runs, and results are stored back at DATA+0x300.. where the
+// harness compares them.
+fn xm(r: &mut Rng) -> AsmMemoryOperand {
+    xmmword_ptr(ebp + 16 * r.below(16) as i32)
+}
+fn qm(r: &mut Rng) -> AsmMemoryOperand {
+    qword_ptr(ebp + 8 * r.below(32) as i32)
+}
+fn out_x(a: &mut CodeAssembler, k: i32) -> Result<(), IcedError> {
+    a.movdqu(xmmword_ptr(ebp + 0x300 + 16 * k), xmm0)
+}
+fn out_m(a: &mut CodeAssembler, k: i32) -> Result<(), IcedError> {
+    a.movq(qword_ptr(ebp + 0x300 + 8 * k), mm0)?;
+    a.emms()?;
+    // the fpu generator pops one more value than it pushes and expects the
+    // empty register to read as zero; clear the MMX bits out of the x87 file
+    for _ in 0..8 {
+        a.fldz()?;
+    }
+    for _ in 0..8 {
+        a.fstp(st0)?;
+    }
+    Ok(())
+}
+
+macro_rules! vec_ops {
+    ($a:expr, $op:expr, $dst:expr, $src:expr, [$($name:ident),*]) => {{
+        let names: &[&str] = &[$(stringify!($name)),*];
+        match names[$op % names.len()] {
+            $(stringify!($name) => $a.$name($dst, $src),)*
+            _ => unreachable!(),
+        }
+    }};
+}
+
+/// packed integer arithmetic / logic / compares, XMM and MMX forms
+fn g_simd_int(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    let op = r.below(64) as usize;
+    if r.below(2) == 0 {
+        a.movdqu(xmm0, xm(r))?;
+        a.movdqu(xmm1, xm(r))?;
+        vec_ops!(a, op, xmm0, xmm1, [paddb, paddw, paddd, paddq, psubb, psubw, psubd, psubq, paddsb, paddsw, paddusb, paddusw, psubsb, psubsw,
+            psubusb, psubusw, pmullw, pmulhw, pmulhuw, pmaddwd, pand, pandn, por, pxor, pcmpeqb, pcmpeqw, pcmpeqd, pcmpgtb, pcmpgtw,
+            pcmpgtd, pavgb, pavgw, pminub, pmaxub, pminsw, pmaxsw, packsswb, packuswb, packssdw, punpcklbw, punpcklwd, punpckldq,
+            punpcklqdq, punpckhbw, punpckhwd, punpckhdq, punpckhqdq])?;
+        out_x(a, 0)
+    } else {
+        a.movq(mm0, qm(r))?;
+        a.movq(mm1, qm(r))?;
+        vec_ops!(a, op, mm0, mm1, [paddb, paddw, paddd, paddq, psubb, psubw, psubd, psubq, paddsb, paddsw, paddusb, paddusw, psubsb, psubsw,
+            psubusb, psubusw, pmullw, pmulhw, pmulhuw, pmaddwd, pand, pandn, por, pxor, pcmpeqb, pcmpeqw, pcmpeqd, pcmpgtb, pcmpgtw,
+            pcmpgtd, pavgb, pavgw, pminub, pmaxub, pminsw, pmaxsw, packsswb, packuswb, packssdw, punpcklbw, punpcklwd, punpckldq,
+            punpckhbw, punpckhwd, punpckhdq])?;
+        out_m(a, 0)
+    }
+}
+
+/// shifts (immediate and register counts, including counts >= the lane width)
+fn g_simd_shift(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    let op = r.below(16) as usize;
+    let n = r.pick(&[0u32, 1, 3, 7, 8, 15, 16, 31, 32, 33, 63, 64, 200]);
+    match r.below(4) {
+        0 => {
+            a.movdqu(xmm0, xm(r))?;
+            vec_ops!(a, op, xmm0, n, [psllw, pslld, psllq, psrlw, psrld, psrlq, psraw, psrad, pslldq, psrldq])?;
+            out_x(a, 0)
+        }
+        1 => {
+            a.movdqu(xmm0, xm(r))?;
+            a.mov(eax, n as i32)?;
+            a.movd(xmm1, eax)?;
+            vec_ops!(a, op, xmm0, xmm1, [psllw, pslld, psllq, psrlw, psrld, psrlq, psraw, psrad])?;
+            out_x(a, 0)
+        }
+        2 => {
+            a.movq(mm0, qm(r))?;
+            vec_ops!(a, op, mm0, n, [psllw, pslld, psllq, psrlw, psrld, psrlq, psraw, psrad])?;
+            out_m(a, 0)
+        }
+        _ => {
+            a.movq(mm0, qm(r))?;
+            a.mov(eax, n as i32)?;
+            a.movd(mm1, eax)?;
+            vec_ops!(a, op, mm0, mm1, [psllw, pslld, psllq, psrlw, psrld, psrlq, psraw, psrad])?;
+            out_m(a, 0)
+        }
+    }
+}
+
+/// moves between registers and memory, shuffles, extracts, masks
+fn g_simd_move(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    a.movdqu(xmm0, xm(r))?;
+    a.movdqu(xmm1, xm(r))?;
+    a.movq(mm0, qm(r))?;
+    let imm = r.below(256);
+    match r.below(22) {
+        0 => a.pshufd(xmm0, xmm1, imm)?,
+        1 => a.pshuflw(xmm0, xmm1, imm)?,
+        2 => a.pshufhw(xmm0, xmm1, imm)?,
+        3 => a.shufps(xmm0, xmm1, imm)?,
+        4 => a.shufpd(xmm0, xmm1, imm & 3)?,
+        5 => a.pshufw(mm0, qm(r), imm)?,
+        6 => a.pextrw(ecx, xmm1, imm & 7)?,
+        7 => a.pinsrw(xmm0, ecx, imm & 7)?,
+        8 => a.pmovmskb(edx, xmm1)?,
+        9 => a.movmskps(edx, xmm1)?,
+        10 => a.movmskpd(edx, xmm1)?,
+        11 => a.movd(ecx, xmm1)?,
+        12 => a.movd(xmm0, ecx)?,
+        13 => a.movq(xmm0, xmm1)?,
+        14 => a.movq(xmm0, qm(r))?,
+        15 => a.movss(xmm0, xmm1)?,
+        16 => a.movsd_2(xmm0, qm(r))?,
+        17 => a.movhlps(xmm0, xmm1)?,
+        18 => a.movlhps(xmm0, xmm1)?,
+        19 => a.movhps(xmm0, qm(r))?,
+        20 => {
+            a.pextrw(esi, mm0, imm & 3)?;
+            a.pinsrw(mm0, edx, (imm >> 2) & 3)?;
+        }
+        _ => {
+            a.movd(ecx, mm0)?;
+            a.movd(mm0, edx)?;
+        }
+    }
+    out_x(a, 1)?;
+    out_m(a, 0)
+}
+
+/// "nice" single and double precision values (no NaN inputs)
+fn nice(r: &mut Rng) -> f64 {
+    r.pick(&[0.0, -0.0, 1.0, -1.0, 0.5, 2.5, -3.75, 100.0, 1e6, -2e-3, 7.125, 65536.5]) * if r.below(4) == 0 { 3.0 } else { 1.0 }
+}
+fn set_f32(a: &mut CodeAssembler, off: i32, v: f64) -> Result<(), IcedError> {
+    a.mov(dword_ptr(ebp + off), (v as f32).to_bits() as i32)
+}
+fn set_f64(a: &mut CodeAssembler, off: i32, v: f64) -> Result<(), IcedError> {
+    let b = v.to_bits();
+    a.mov(dword_ptr(ebp + off), b as u32 as i32)?;
+    a.mov(dword_ptr(ebp + off + 4), (b >> 32) as u32 as i32)
+}
+
+/// SSE / SSE2 floating point: packed and scalar arithmetic, compares, conversions
+fn g_simd_float(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    for k in 0..4 {
+        set_f32(a, 0x380 + 4 * k, nice(r))?;
+        set_f32(a, 0x390 + 4 * k, nice(r))?;
+    }
+    for k in 0..2 {
+        set_f64(a, 0x3A0 + 8 * k, nice(r))?;
+        set_f64(a, 0x3B0 + 8 * k, nice(r))?;
+    }
+    let double = r.below(2) == 1;
+    let (x, y) = if double { (0x3A0, 0x3B0) } else { (0x380, 0x390) };
+    a.movdqu(xmm0, xmmword_ptr(ebp + x))?;
+    a.movdqu(xmm1, xmmword_ptr(ebp + y))?;
+    let op = r.below(64) as usize;
+    if double {
+        match r.below(5) {
+            0 => vec_ops!(a, op, xmm0, xmm1, [addpd, subpd, mulpd, divpd, minpd, maxpd, sqrtpd, andpd, orpd, xorpd, andnpd, unpcklpd, unpckhpd])?,
+            1 => vec_ops!(a, op, xmm0, xmm1, [addsd, subsd, mulsd, divsd, minsd, maxsd, sqrtsd, movsd_2, cvtsd2ss, cvtpd2ps, cvttpd2dq])?,
+            2 => {
+                a.comisd(xmm0, xmm1)?;
+                a.setb(cl)?;
+                a.setz(dl)?;
+                a.setp(bl)?;
+            }
+            3 => a.cmppd(xmm0, xmm1, r.below(8))?,
+            _ => {
+                a.cvttsd2si(ecx, xmm1)?;
+                a.cvtsd2si(edx, xmm0)?;
+                // memory sources (no XMM register operand at all)
+                a.cvttsd2si(eax, qword_ptr(ebp + 0x3B8))?;
+                a.cvtsi2sd(xmm0, edx)?;
+            }
+        }
+    } else {
+        match r.below(5) {
+            0 => vec_ops!(a, op, xmm0, xmm1, [addps, subps, mulps, divps, minps, maxps, sqrtps, andps, orps, xorps, andnps, unpcklps, unpckhps])?,
+            1 => vec_ops!(a, op, xmm0, xmm1, [addss, subss, mulss, divss, minss, maxss, sqrtss, movss, cvtss2sd, cvtps2pd, cvttps2dq, cvtdq2ps])?,
+            2 => {
+                a.ucomiss(xmm0, xmm1)?;
+                a.setb(cl)?;
+                a.setz(dl)?;
+                a.setp(bl)?;
+            }
+            3 => a.cmpss(xmm0, xmm1, r.below(8))?,
+            _ => {
+                a.cvttss2si(ecx, xmm1)?;
+                a.cvtss2si(edx, xmm0)?;
+                a.cvttss2si(eax, dword_ptr(ebp + 0x394))?;
+                a.cvtss2si(esi, dword_ptr(ebp + 0x398))?;
+                a.cvtsi2ss(xmm0, edx)?;
+                a.stmxcsr(dword_ptr(ebp + 0x3F0))?;
+            }
+        }
+    }
+    out_x(a, 2)
+}
+
+
 /// Calls to small leaf helpers placed after the snippet code (the harness
 /// can only run them if the translator inlines the call).
 fn g_call(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
@@ -567,6 +770,7 @@ fn g_fpu_deep(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
 const GENS: &[(&str, Gen)] = &[
     ("fpumem", g_fpu_mem), ("misc", g_misc),
     ("call", g_call),
+    ("simdint", g_simd_int), ("simdshift", g_simd_shift), ("simdmove", g_simd_move), ("simdfloat", g_simd_float),
     ("add", g_add), ("or", g_or), ("adc", g_adc), ("sbb", g_sbb), ("and", g_and), ("sub", g_sub), ("xor", g_xor),
     ("cmp", g_cmp), ("test", g_test), ("inc", g_inc), ("dec", g_dec), ("neg", g_neg), ("not", g_not),
     ("shl", g_shl), ("shr", g_shr), ("sar", g_sar), ("rol", g_rol), ("ror", g_ror), ("rcl", g_rcl), ("rcr", g_rcr),
@@ -621,6 +825,7 @@ fn run_unicorn(c: &Case) -> Option<State> {
     }
     uc.reg_write(RegisterX86::EFLAGS, (c.init.flags | 0x202) as u64).ok()?;
     uc.reg_write(RegisterX86::FPCW, 0x27F).ok()?;
+    uc.reg_write(RegisterX86::MXCSR, 0x1F80).ok()?;
     uc.emu_start(CODE as u64, SENTINEL as u64, 0, 100_000).ok()?;
     if uc.reg_read(RegisterX86::EIP).ok()? as u32 != SENTINEL {
         return None;
@@ -694,6 +899,7 @@ impl Jit {
         let put = |m: &mut [u8], off: u32, v: u32| m[cpu + off as usize..cpu + off as usize + 4].copy_from_slice(&v.to_le_bytes());
         put(m, abi::FPU_CW, 0x27F);
         put(m, abi::FPU_TOP, 0);
+        put(m, abi::CPU_MXCSR, 0x1F80);
         put(m, abi::CPU_BUDGET, 1_000_000);
 
         let mut res = [Val::I32(0)];
@@ -976,11 +1182,13 @@ fn main() {
     }
     let gens: Vec<(&'static str, Gen)> = GENS.iter().copied().filter(|(name, _)| only.is_none_or(|o| o.split(',').any(|x| x == *name))).collect();
     let tier2 = args.iter().any(|a| a == "--tier2");
+    let brief = args.iter().any(|a| a == "--brief");
+    let fixed_len: Option<usize> = args.iter().find_map(|a| a.strip_prefix("--len=")).and_then(|s| s.parse().ok());
     let jit = Jit::new();
     let mut rng = Rng(seed | 1);
     let mut cases = Vec::new();
     for i in 0..n {
-        let len = 1 + rng.below(6) as usize;
+        let len = fixed_len.unwrap_or_else(|| 1 + rng.below(6) as usize);
         let (case, names) = make_case(&mut rng, &gens, len);
         cases.push((i, case, names));
     }
@@ -1038,7 +1246,9 @@ fn main() {
             diffs.push(format!("flags (mask {defined:03x}): expected {:03x} got {:03x}", fl(&expect), fl(&got)));
         }
         for (k, (x, y)) in expect.data[..DATA_SIZE as usize].iter().zip(&got.data[..DATA_SIZE as usize]).enumerate() {
-            if x != y {
+            // MXCSR sticky exception flags (bits 0-5) are not modelled
+            let m = if k == 0x3F0 { 0xC0 } else { 0xFF };
+            if x & m != y & m {
                 let q = k & !7;
                 let f = |s: &State| f64::from_le_bytes(s.data[q..q + 8].try_into().unwrap());
                 diffs.push(format!("data+{k:#x}: expected {x:02x} got {y:02x} (as f64 at +{q:#x}: expected {:e} got {:e})", f(&expect), f(&got)));
@@ -1057,7 +1267,9 @@ fn main() {
             pass += 1;
         } else {
             *fails.entry(names.join("+")).or_default() += 1;
-            if shown < 12 {
+            if brief {
+                println!("case {i}: {}  | {}", diffs[0], insns(&case.code));
+            } else if shown < 12 {
                 shown += 1;
                 println!("case {i} [{}] MISMATCH", names.join(" "));
                 for d in &diffs {
@@ -1081,6 +1293,22 @@ fn main() {
         println!("generators involved in failures: {v:?}");
     }
     std::process::exit(if failed == 0 { 0 } else { 1 });
+}
+
+/// the interesting instructions of a case (setup stores and the epilogue left out)
+fn insns(code: &[u8]) -> String {
+    use iced_x86::Formatter;
+    let mut f = iced_x86::NasmFormatter::new();
+    let d = Decoder::with_ip(32, &code[..code.len() - 8], CODE as u64, DecoderOptions::NONE);
+    let mut out = Vec::new();
+    for ins in d {
+        let mut s = String::new();
+        f.format(&ins, &mut s);
+        if !(s.starts_with("mov dword [ebp") || s.starts_with("movdqu") || s.starts_with("movq mm") && s.contains("[ebp")) {
+            out.push(s);
+        }
+    }
+    out.join("; ")
 }
 
 fn disasm(code: &[u8]) {
