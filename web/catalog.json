@@ -1,0 +1,1557 @@
+{
+  "installers": [
+    {
+      "exe_sha256": "f6c9627ae9c9d8cff4d56dff2b5a115d79fba8d800c2b34317db7c26b88ecd74",
+      "game_dir": "Amazing Adventures 2",
+      "game_exe": "AmazingAdventures2.exe",
+      "installer": "AAAroundTheWorldSetup-de.exe",
+      "md5": "9ad8208f774ce8266c2a21c007677cda",
+      "offset": 512,
+      "sha256": "969dd1d337dc7553cd2e05b406ad0c80dcb911573be545b7b6a1812275c12281",
+      "size": 41283928
+    },
+    {
+      "exe_sha256": "754e9a95a0764c6744273fc267762df9fc8def88b9d2dce6d4c3413e52f36dc9",
+      "game_dir": "Amazing Adventures 2",
+      "game_exe": "AmazingAdventures2.exe",
+      "installer": "AAAroundTheWorldSetup-en.exe",
+      "md5": "3452750a89d336ab379a28decb6a4fbe",
+      "offset": 41285120,
+      "sha256": "db11f6752ec8556ce2b3ab655ef32c5baea4ddbdf03db55eca717d6e6969c060",
+      "size": 40663264
+    },
+    {
+      "exe_sha256": "83acdd88faee783d05fa41e3258fd589a8a746882edba41ca3512aa628ca7470",
+      "game_dir": "Amazing Adventures 2",
+      "game_exe": "AmazingAdventures2.exe",
+      "installer": "AAAroundTheWorldSetup-es.exe",
+      "md5": "830bf107ac483b3409ccd586faf620a7",
+      "offset": 81949184,
+      "sha256": "388542ec82cd90cfb261c090ae724657a147320f10053fb7156a274a9330a6fb",
+      "size": 41285136
+    },
+    {
+      "exe_sha256": "2b99abe2afe378d3273a248ed0202ba7cd28002cd3afd9fcbfc6c3a911132ce7",
+      "game_dir": "Amazing Adventures 2",
+      "game_exe": "AmazingAdventures2.exe",
+      "installer": "AAAroundTheWorldSetup.exe",
+      "md5": "997c82523dea44965b5aab7527fe93e3",
+      "offset": 123235328,
+      "sha256": "4665b0987ad3c620d55c4892018d605e72638184d9256d1ad89f6dffca5e7fcb",
+      "size": 40673096
+    },
+    {
+      "exe_sha256": "8bf79f85e80ac550a295127d251ba5026dc42e6246455a5f0a944f0527280f16",
+      "game_dir": "Amazing Adventures 2",
+      "game_exe": "AmazingAdventures2.exe",
+      "installer": "AAAroundTheWorldSetup-fr.exe",
+      "md5": "a2e7acee48fa1bcd1095aae45464afb3",
+      "offset": 163909120,
+      "sha256": "c001d0104c17d87da89005d5bfb30bde88f1c86ad811b5c4923918dc12192e1d",
+      "size": 41291016
+    },
+    {
+      "exe_sha256": "39d6d02439ace40038528cca23cf923b5b83d2b2d4cb3d2b969f57a6225daa49",
+      "game_dir": "Amazing Adventures 2",
+      "game_exe": "AmazingAdventures2.exe",
+      "installer": "AAAroundTheWorldSetup-it.exe",
+      "md5": "0e2ebeb45317236df5f44966915215db",
+      "offset": 205200896,
+      "sha256": "b0c8e84ca87198e7816de83f4942d4f0eb4401914bcf59ff31a28936f3965f19",
+      "size": 41283056
+    },
+    {
+      "exe_sha256": "6729ab01fafd8a8926282ae08392707abe311911403e1216f49e2ce65817979f",
+      "game_dir": "Amazing Adventures",
+      "game_exe": "AmazingAdventures.exe",
+      "installer": "AALostTombSetup-de.exe",
+      "md5": "0d03291f1b3a6ad5d86680c180bbe2c8",
+      "offset": 246484480,
+      "sha256": "397ba02ddbf3fc25fcdd69798903b6e6b83096d3fd77436eec587d60830c389e",
+      "size": 40479776
+    },
+    {
+      "exe_sha256": "945ad2a943c4daa98eb47ebbfea8f1ceb2678e07dd987bab14865cc1f1d2b8ed",
+      "game_dir": "Amazing Adventures",
+      "game_exe": "AmazingAdventures.exe",
+      "installer": "AALostTombSetup-en.exe",
+      "md5": "fc9df1f7f2ea6fbd16b9a74cf223203a",
+      "offset": 286965248,
+      "sha256": "0537d339e8aab74fc2b095b642c33b603ba291984b8e64b3a79e9209fcb07e7e",
+      "size": 39842896
+    },
+    {
+      "exe_sha256": "25fae5a53c0f6ea58613d78e08c5aa4effeb870731de0855382a91cbb3ebd5b8",
+      "game_dir": "Amazing Adventures",
+      "game_exe": "AmazingAdventures.exe",
+      "installer": "AALostTombSetup-es.exe",
+      "md5": "813ae2210debc8d7cbff692cf2fcaee1",
+      "offset": 326809088,
+      "sha256": "e6743ac02d3fc32b3aa7f40e142e692d8ddaf6b5da82c97acc35918744153f76",
+      "size": 40475296
+    },
+    {
+      "exe_sha256": "33e7b9bc51c39f28321328b4be39bcf0650c7a320295b0f7aac73473f69afa30",
+      "game_dir": "Amazing Adventures",
+      "game_exe": "AmazingAdventures.exe",
+      "installer": "AALostTombSetup.exe",
+      "md5": "7a67d58b8288971e64de679a7c234fd2",
+      "offset": 367285248,
+      "sha256": "c698cd6ccba69d4565c39231a0af19b5c1cdb0563923392238b661829fb3d883",
+      "size": 39847000
+    },
+    {
+      "exe_sha256": "e5eaedf0a7cfa0fd56af0030473594ecae8c828d786c77ab182dbaae78d0b422",
+      "game_dir": "Amazing Adventures",
+      "game_exe": "AmazingAdventures.exe",
+      "installer": "AALostTombSetup-fr.exe",
+      "md5": "9f16e34cb7fec182cf8cf6b39bcbf41a",
+      "offset": 407133184,
+      "sha256": "60c47b098a4f738e98d06e5c143d9ef72c8bf9769e580e35a265119c201cbe4f",
+      "size": 40481920
+    },
+    {
+      "exe_sha256": "78c924d76206428209ce4d601a6205c8f455f4ba3f78157045aa2469cab5b3cf",
+      "game_dir": "Amazing Adventures",
+      "game_exe": "AmazingAdventures.exe",
+      "installer": "AALostTombSetup-it.exe",
+      "md5": "edaecbe293538b9a7e6bbcaa5a0cb813",
+      "offset": 447616000,
+      "sha256": "89973e380f95ca536082c0f1c05bae23385580f7385db4064916161b185a1f4f",
+      "size": 40471064
+    },
+    {
+      "exe_sha256": "9da1cbf84a531953c0e3ddd2ffaf19d1ebc43585ddd2427abd62bb75cefd3d44",
+      "game_dir": "Amazing Adventures 3",
+      "game_exe": "AmazingAdventures3.exe",
+      "installer": "AATheCaribbeanSecretSetup-de.exe",
+      "md5": "b82e238d29d70b9c38e9f86d1e3e6e17",
+      "offset": 582314496,
+      "sha256": "9b6506e5a68b8c63ff7dc6eb2d2c2c45feeb416e70614a7fa71ff7cb82919618",
+      "size": 45902552
+    },
+    {
+      "exe_sha256": "6a19db4547930326b4762e8030d2fe53144f02b83e4631d88852936abae5b602",
+      "game_dir": "Amazing Adventures 3",
+      "game_exe": "AmazingAdventures3.exe",
+      "installer": "AATheCaribbeanSecretSetup-en.exe",
+      "md5": "73bb616b98a4d0eb12485c9b6155e800",
+      "offset": 628217856,
+      "sha256": "8481d48a4eb24bfa6dcede354c2c234e16588a946b1ec526e782597fb9fb5b93",
+      "size": 45734544
+    },
+    {
+      "exe_sha256": "b7a7b8aee2d2cbd72ee2fe3f3c498eb63e5d50c8d857e122a6ae4b8ffa41655c",
+      "game_dir": "Amazing Adventures 3",
+      "game_exe": "AmazingAdventures3.exe",
+      "installer": "AATheCaribbeanSecretSetup-es.exe",
+      "md5": "59a62ad624ac75252ff1a2072a73821a",
+      "offset": 673953280,
+      "sha256": "8f88ea97ef06b7d6296ec4ac7395a858546745053aa0623aa614e72b3b530d74",
+      "size": 45872144
+    },
+    {
+      "exe_sha256": "22fe590ba7203c172e662e1f16e019af7e310844994340f9246fa7356f00a932",
+      "game_dir": "Amazing Adventures 3",
+      "game_exe": "AmazingAdventures3.exe",
+      "installer": "AATheCaribbeanSecretSetup.exe",
+      "md5": "28abbd9d3cf3601ea5eda06e968ca303",
+      "offset": 719826432,
+      "sha256": "9f5820e32ac055e92c5fe587d7502ce0ba8724cb85aa0f7aa11fb49697db4cb3",
+      "size": 45805344
+    },
+    {
+      "exe_sha256": "d2ab2bb6be53d0878f2979ea9f38d7733e98e69b9335338d0ee9ed3fb76120dc",
+      "game_dir": "Amazing Adventures 3",
+      "game_exe": "AmazingAdventures3.exe",
+      "installer": "AATheCaribbeanSecretSetup-fr.exe",
+      "md5": "d6b3e2d60da5ded16348f43547403cd2",
+      "offset": 765632512,
+      "sha256": "645fc5cfb4fdb68fae54e7117b6197da1de89f9e4eabff4dfb4c489347922b75",
+      "size": 45873088
+    },
+    {
+      "exe_sha256": "948dad700fbab35c2ee285aeeeeba7ff5402c29b7811c69d39bde00f4b782ed5",
+      "game_dir": "Amazing Adventures 3",
+      "game_exe": "AmazingAdventures3.exe",
+      "installer": "AATheCaribbeanSecretSetup-it.exe",
+      "md5": "1c843fda0e82d3b5f4f897c6dcb0b972",
+      "offset": 811506176,
+      "sha256": "4d4eaf75af47ef811205573a1720c7a51f98fcc8a4e742c354aec1281abec823",
+      "size": 45870320
+    },
+    {
+      "exe_sha256": "3748d94577847b1b782b83d1e24ace6e9031e6643d31e75b807a7c80d8799a13",
+      "game_dir": "Alchemy",
+      "game_exe": "Alchemy.exe",
+      "installer": "AlchemySetup_20110822.exe",
+      "md5": "669eda2e9d6967ceadf16f7418e43d8a",
+      "offset": 859558912,
+      "sha256": "77e0ea0a00a9c29079d3f7219610b11132f88102bb4c9feae583de126ece1e5c",
+      "size": 9850688
+    },
+    {
+      "exe_sha256": "1fb2ed8451ac16e3e84de36404fc2f1516acc004651562f3557bc87bea1ff38b",
+      "game_dir": "AstroPop",
+      "game_exe": "AstroPop.exe",
+      "installer": "AstroPopSetup_20110822.exe",
+      "md5": "41abc9d7118590699f1000bc83c2cd6c",
+      "offset": 913704448,
+      "sha256": "c31b81859ae63d6c456e20463b7f00f44c9cbc257a066f8d9988f5992249958f",
+      "size": 15356104
+    },
+    {
+      "exe_sha256": "8740b08d7ce24651fc945897973ab422f43c42e17bfe9c00ded3c2ee939035f2",
+      "game_dir": "Banana Bugs",
+      "game_exe": "BananaBugs.exe",
+      "installer": "BananaBugsSetup-de.exe",
+      "md5": "77e59edc63017281b8d712caceb56342",
+      "offset": 982237696,
+      "sha256": "0db19b61826d99c9fe6fc97ea1ffb530028623c07d7bfcb11c2b195047805d6f",
+      "size": 82375064
+    },
+    {
+      "exe_sha256": "1862e4b1d32c432de28332540bb5551409492df4e88cf10b1638c6c789965ec4",
+      "game_dir": "Banana Bugs",
+      "game_exe": "BananaBugs.exe",
+      "installer": "BananaBugsSetup-en.exe",
+      "md5": "d89eab9bb203e1ac73d3afe0a18040e4",
+      "offset": 1064613376,
+      "sha256": "68d11a52cf4ef2e18fd07c786f20a93641f8c5491b77b210ee8d75a19874cc32",
+      "size": 82367040
+    },
+    {
+      "exe_sha256": "279d9517dac7a987713a17b95588506a1f63ebcac51138e423e479bbb90e9af0",
+      "game_dir": "Banana Bugs",
+      "game_exe": "BananaBugs.exe",
+      "installer": "BananaBugsSetup-es.exe",
+      "md5": "2fa261eef81313b72d2bbade8cbbb77c",
+      "offset": 1146981376,
+      "sha256": "64d9994c6e5ca5079b0ca05ca8747b04294d8ae9802d94894da7e8cfc577ad76",
+      "size": 82368264
+    },
+    {
+      "exe_sha256": "39c00dec1425cee041701dbe1a9b99d4d02757987835f3e2905b4f70ad807a40",
+      "game_dir": "Banana Bugs",
+      "game_exe": "BananaBugs.exe",
+      "installer": "BananaBugsSetup.exe",
+      "md5": "6c3d68ce2b507e51f98c3d374e0668b7",
+      "offset": 1229350400,
+      "sha256": "a302054c84df7732ea452c62b04388ef0b8fffeb0c4db54d0e6305ad7c20f4bd",
+      "size": 82365048
+    },
+    {
+      "exe_sha256": "b335cd992ccb9ccbde707c658950097f0eaf37d14b4ba365220c6c573e57a9c7",
+      "game_dir": "Banana Bugs",
+      "game_exe": "BananaBugs.exe",
+      "installer": "BananaBugsSetup-fr.exe",
+      "md5": "c91c36cd076dcb180ed51410c565b48e",
+      "offset": 1311716352,
+      "sha256": "b0c54712f9459208a15ec2768f5cf0b960b038cee02d959e05ae8a2c2a10dbbd",
+      "size": 82373368
+    },
+    {
+      "exe_sha256": "787bdf39e7bc732290d60d3a3c690a58e41130ba964d5c4623b2c24ef592d263",
+      "game_dir": "Banana Bugs",
+      "game_exe": "BananaBugs.exe",
+      "installer": "BananaBugsSetup-it.exe",
+      "md5": "603a6bccc24676f0ffbf21f6b564afc4",
+      "offset": 1394090496,
+      "sha256": "8402fe05b4995e4ee7ec736b86cb0e7443b0771cfe7f189ad733a707e854355b",
+      "size": 82370344
+    },
+    {
+      "exe_sha256": "4c61312650dcf029ca1e728f9c5e57b1a8b727e755aba18f841cd6c1e5d0c54a",
+      "game_dir": "Bejeweled 2 Deluxe",
+      "game_exe": "Bejeweled2.exe",
+      "installer": "Bejeweled2Setup-de.exe",
+      "md5": "108428787517df53d4cdae73545607f7",
+      "offset": 1507679232,
+      "sha256": "c834c97a9f923796eb52b765950ca26bb98581322184b0e8ea182b22e1ac8033",
+      "size": 14143960
+    },
+    {
+      "exe_sha256": "be267d24c0b8502a3fa1ac305e5753871df8daca1bb9e1b8a4fef7d9b74466a3",
+      "game_dir": "Bejeweled 2 Deluxe",
+      "game_exe": "Bejeweled2.exe",
+      "installer": "Bejeweled2Setup-en.exe",
+      "md5": "764d8174025ed275a4889f289311a0a4",
+      "offset": 1521823744,
+      "sha256": "4d2ac59bc41f2e7e3509360b52caf0e906333c227592a285f79710b245eef697",
+      "size": 12593800
+    },
+    {
+      "exe_sha256": "367b9f92e9b1e479964d051a249ce7c4eab835ffed424fcf36e1be452013bfbf",
+      "game_dir": "Bejeweled 2 Deluxe",
+      "game_exe": "Bejeweled2.exe",
+      "installer": "Bejeweled2Setup-es.exe",
+      "md5": "50ddee3025fff56709aae8baa722fef2",
+      "offset": 1534418432,
+      "sha256": "ad60bc932e7c10314d15060a79464ac3ba2aadfe0227b2bc08b61e1d8f384c5b",
+      "size": 13703920
+    },
+    {
+      "exe_sha256": "a5cdc3b54827f33abfdbf220f1089414bb442c4dec669280a07fe3514820fd53",
+      "game_dir": "Bejeweled 2",
+      "game_exe": "Bejeweled2.exe",
+      "installer": "Bejeweled2Setup.exe",
+      "md5": "e8123bdc99c3ca759d4a98731cbb91e1",
+      "offset": 1548123136,
+      "sha256": "fc0e1a11cd719f62aa12c27f15fb74b7a8d38c3d6c36c30f0602c9d7f3944daf",
+      "size": 17494728
+    },
+    {
+      "exe_sha256": "94d98510ff4f8ad899ca8f1354f2f5fa1efa7c37ffaeabb72a8ff87edbef1b3d",
+      "game_dir": "Bejeweled 2 Deluxe",
+      "game_exe": "Bejeweled2.exe",
+      "installer": "Bejeweled2Setup-fr.exe",
+      "md5": "7441d8958696532657a1ea7cff3ae064",
+      "offset": 1565618688,
+      "sha256": "3faccc8fedc8bacf761abcc81dee003cdb1ac45c4dfc26b83006f4ea34b0361d",
+      "size": 13415864
+    },
+    {
+      "exe_sha256": "da2795c4d75441619e85227cd9dec8c4d6a8962c9d153909b60ee0ceb66e873b",
+      "game_dir": "Bejeweled 2 Deluxe",
+      "game_exe": "Bejeweled2.exe",
+      "installer": "Bejeweled2Setup-it.exe",
+      "md5": "e9133f8be2299e2d4a663c1f12859b66",
+      "offset": 1579035136,
+      "sha256": "d1199abcbddc5a710f3ed2d69140e082e966d5f4d04d34c066e21464d9aa52d0",
+      "size": 13799664
+    },
+    {
+      "exe_sha256": "aa77ad421ff13c8ddfa2c6fc4929d829f81d1f3bccac3880374bc46faf8f30c6",
+      "game_dir": "Bejeweled 3",
+      "game_exe": "Bejeweled3.exe",
+      "installer": "Bejeweled3Setup_20120830.exe",
+      "md5": "cdc5516f03b22c6e510c07e91daee503",
+      "offset": 2336612864,
+      "sha256": "6376d2385b2d919b7e5f2e34a7dd99c8dc8391a32913a6a734e592cc15f2a128",
+      "size": 87457928
+    },
+    {
+      "exe_sha256": "c463c3b305453c7a8ddd59081bf562fe73ce4bee3be62d79b1684f1d529b6072",
+      "game_dir": "Bejeweled 3",
+      "game_exe": "Bejeweled3.exe",
+      "installer": "Bejeweled3Setup-de.exe",
+      "md5": "8208d7393cdba92d1fc1d950519db59f",
+      "offset": 2424071680,
+      "sha256": "9ad5a41e17207c15f21b863102f78f0d0b3ad80eb3808380781875647407aae4",
+      "size": 89035344
+    },
+    {
+      "exe_sha256": "ca4325319f988be716c72bd3481c4305c92b037fb6a5efe7a9cf09d99838121f",
+      "game_dir": "Bejeweled 3",
+      "game_exe": "Bejeweled3.exe",
+      "installer": "Bejeweled3Setup-en.exe",
+      "md5": "048a3643e288ed8ae5267cf8331595a5",
+      "offset": 2513107968,
+      "sha256": "1aee5f4706509d9eeaf5874347b1aa17e5b91c0cfe4acad3368a6c0ede94756a",
+      "size": 87436896
+    },
+    {
+      "exe_sha256": "29f0e64924c20cbdeab543a18ae6683317d6006b44f0b5bd102d9cab516dd97b",
+      "game_dir": "Bejeweled 3",
+      "game_exe": "Bejeweled3.exe",
+      "installer": "Bejeweled3Setup-es.exe",
+      "md5": "d24bb97263b386913d1ca9962d8096f3",
+      "offset": 2600545792,
+      "sha256": "bb81f994659102e659c945d6bf3668af71acdde6acf85e7c5b1c4bf17fbc5915",
+      "size": 88646944
+    },
+    {
+      "exe_sha256": "28f033f191925a02d3f329b93ec8aeda5396625c1a981218aae3d36acff2f865",
+      "game_dir": "Bejeweled 3",
+      "game_exe": "Bejeweled3.exe",
+      "installer": "Bejeweled3Setup.exe",
+      "md5": "d7c5eb17f76b0995991938097becce22",
+      "offset": 2689193472,
+      "sha256": "f384247879b175e4e552aa9abe681fa8383f6910675b172a2a986511f3e86442",
+      "size": 87437624
+    },
+    {
+      "exe_sha256": "5731d939ce2ee0354c07655a310b8dc5dab6cf942e718ba8d3790422ed7dae48",
+      "game_dir": "Bejeweled 3",
+      "game_exe": "Bejeweled3.exe",
+      "installer": "Bejeweled3Setup-fr.exe",
+      "md5": "a0b523f8afd92bd0885c0225e5be068b",
+      "offset": 2776631808,
+      "sha256": "9e6bb6a8d763761a8f6153c615f0844b4112ba44b624fbf39a903ce4e040b20e",
+      "size": 88904880
+    },
+    {
+      "exe_sha256": "9eacba30099f839069b787ba84d24413bca015c425d69510c3cae74f859faf82",
+      "game_dir": "Bejeweled 3",
+      "game_exe": "Bejeweled3.exe",
+      "installer": "Bejeweled3Setup-it.exe",
+      "md5": "e08ddc829d7daadaa76e1393becab08a",
+      "offset": 2865537536,
+      "sha256": "8d8700adfb10c909f88b135e512527466e451310578d584e96b96934bf24bd72",
+      "size": 88942568
+    },
+    {
+      "exe_sha256": "9d14d96fa8d3c73dd0de88804a393a72ea9d9dc2a5ed90b18d89b67d76675ee5",
+      "game_dir": "Bejeweled Twist",
+      "game_exe": "BejeweledTwist.exe",
+      "installer": "BejeweledTwistSetup_1_1.exe",
+      "md5": "6b5a6b355e8fab476f2e6dcd890a47fc",
+      "offset": 3100362240,
+      "sha256": "26d9361f66d80d2a6427088612ae16eb6cf0f950c440537a6fb84b04014cb146",
+      "size": 46271728
+    },
+    {
+      "exe_sha256": "3e6590d5e3000438e572754a9ccf1981106bbbf601c77203df43a22a3cefe5ca",
+      "game_dir": "Bejeweled Twist",
+      "game_exe": "BejeweledTwist.exe",
+      "installer": "BejeweledTwistSetup_1_2.exe",
+      "md5": "169063bb958dbbdfa7280df156fce6ba",
+      "offset": 3146634752,
+      "sha256": "af5d025aabbf28956ad59a8cee23c66a25e1f5ac3abf008e4a0636e981998a8d",
+      "size": 46271984
+    },
+    {
+      "exe_sha256": "a8945db3ea34df74877ec830a82543e11ab664f1614ca814c9331e1eda392992",
+      "game_dir": "Bejeweled Twist",
+      "game_exe": "BejeweledTwist.exe",
+      "installer": "BejeweledTwistSetup_1_3.exe",
+      "md5": "eb01c254dcb2cdcab624c81dfd1d06c9",
+      "offset": 3192907264,
+      "sha256": "2c359b847783ca4e1c3097381e7b041e7ef10d73a7b3352c5f9c84bebc0cc744",
+      "size": 46271776
+    },
+    {
+      "exe_sha256": "3832e919933ea22293e7d95a467dc8206488b5991cf5dcf3f86a62e67d84094d",
+      "game_dir": "Bejeweled Twist",
+      "game_exe": "BejeweledTwist.exe",
+      "installer": "BejeweledTwistSetup_2_1.exe",
+      "md5": "4f1ea524d290254ccac735088dc5cf23",
+      "offset": 3239179776,
+      "sha256": "467e41f8bd0da8e2267364edf88502ce9f60ec98d21a365c118618609ef16650",
+      "size": 50232768
+    },
+    {
+      "exe_sha256": "b3787d4a576f311dd77debe460484dd8e964744d33ad30b2350387756d0b5624",
+      "game_dir": "Bejeweled Twist",
+      "game_exe": "BejeweledTwist.exe",
+      "installer": "BejeweledTwistSetup_2_2.exe",
+      "md5": "04b6e0df72e2451ccb09d21d59c7d997",
+      "offset": 3289413120,
+      "sha256": "0640a985820c6a4168ebaa6c4d44a7e3c68486201efd76051818b28b48187331",
+      "size": 45669792
+    },
+    {
+      "exe_sha256": "5c06852ae982f27b8a96b09b6dc1735ae2ae1e77521e1a351d1d14ab78daff43",
+      "game_dir": "Bejeweled Twist",
+      "game_exe": "BejeweledTwist.exe",
+      "installer": "BejeweledTwistSetup-de.exe",
+      "md5": "88798808b51c57cf5bf0e5cab1f72796",
+      "offset": 3335083520,
+      "sha256": "1ab5f199588f359b2ce2a40274b32c27192cd1c6d51fa683e5ac938f2ba23f9e",
+      "size": 47592600
+    },
+    {
+      "exe_sha256": "f6dcaac402e9b0804170860be47edf46e65d770403ac2935dea8c1b1b9e29f14",
+      "game_dir": "Bejeweled Twist",
+      "game_exe": "BejeweledTwist.exe",
+      "installer": "BejeweledTwistSetup-en.exe",
+      "md5": "94c8b4e0d1613a9c7e7f9c3cbbeb1670",
+      "offset": 3382676992,
+      "sha256": "6ff298b52e138ee9bd5469b9a09686abb13205df89a35954984d57284b1f989b",
+      "size": 46271080
+    },
+    {
+      "exe_sha256": "cdc7cca39f87d5b51c06d17a2cb5b2a29ecbee552bbe93e3885e8ce96a7e3aa1",
+      "game_dir": "Bejeweled Twist",
+      "game_exe": "BejeweledTwist.exe",
+      "installer": "BejeweledTwistSetup-es.exe",
+      "md5": "3644057eea217d049b2699c51d87da52",
+      "offset": 3428948992,
+      "sha256": "f3dc01fe7e691dc5d476a5274f9e96b3635238044e63b71d80cb1cceb925930c",
+      "size": 47924144
+    },
+    {
+      "exe_sha256": "fe084cc9710d8022c388298a0c063d180a11beae4b3aaea19e5b9e7c51a66c97",
+      "game_dir": "Bejeweled Twist",
+      "game_exe": "BejeweledTwist.exe",
+      "installer": "BejeweledTwistSetup.exe",
+      "md5": "f34ac6a7da005a38a99364c0e92948a3",
+      "offset": 3476873728,
+      "sha256": "dbd26b98b70c04dfc432ecf16cad47fe0334e0b402026226f4f5475b37998042",
+      "size": 50236032
+    },
+    {
+      "exe_sha256": "0329413cc750c5309c7557d56f557819f4c9911f289da0304c6a6ca82baa750a",
+      "game_dir": "Bejeweled Twist",
+      "game_exe": "BejeweledTwist.exe",
+      "installer": "BejeweledTwistSetup-fr.exe",
+      "md5": "d4e3858e228dd7ccc30f4192f7a4b787",
+      "offset": 3527110656,
+      "sha256": "f24db4ee2b6f3054cc2a7d5f50b6fc704dd55c13deba48227e98a3da0de786f1",
+      "size": 47624624
+    },
+    {
+      "exe_sha256": "f83176f44908ee7e7f22611eea6d5e207deffe7482a6028ca245a89a5d437648",
+      "game_dir": "Bejeweled Twist",
+      "game_exe": "BejeweledTwist.exe",
+      "installer": "BejeweledTwistSetup-it.exe",
+      "md5": "58e4a462b7557c112ce6a674787c1406",
+      "offset": 3574735872,
+      "sha256": "84399a87f4e0e07bf199c571839dfd70f81da6260b307c1460be61f67cea2cdf",
+      "size": 47495408
+    },
+    {
+      "exe_sha256": "0f4c8af4ba164a4a1054cdcdfddf94631e12c7bbed4906c16c9af9c64082a245",
+      "game_dir": "Big Money",
+      "game_exe": "BigMoney.exe",
+      "installer": "BigMoneySetup_20110822.exe",
+      "md5": "fa368cba47b1006d2e48425548d72492",
+      "offset": 3671294464,
+      "sha256": "ef732965169c81a5b3a62c93c186516f3010f5266069c6b71d36179269b4e1d8",
+      "size": 9950336
+    },
+    {
+      "exe_sha256": "8c4375e238e07ab391d151b67b8822b2965c783bdd705be4c58047feef0ed0ac",
+      "game_dir": "Bonnie's Bookstore",
+      "game_exe": "BonniesBookstore.exe",
+      "installer": "BonniesBookstoreSetup_20110822.exe",
+      "md5": "91e7af798ffa4e5774973fbf34a38073",
+      "offset": 3714486784,
+      "sha256": "aea0ef3d27bd3a33ca7563ab500323d611d74345820d24b071f87c3d2a72cc31",
+      "size": 16443520
+    },
+    {
+      "exe_sha256": "1425b2977d9503f9eb5e98ba9021d90b7f69dac2fd1d406f00eac1bc9a7afa6f",
+      "game_dir": "Bookworm Deluxe",
+      "game_exe": "Bookworm.exe",
+      "installer": "BookwormSetup.exe",
+      "md5": "8be861e57f194bd1e55be7ce311b4394",
+      "offset": 3822778368,
+      "sha256": "ce2bd8402b1d7e2aec1e7bc57e7c1080b5c95dfb5641b4b54125213f7f662806",
+      "size": 11204312
+    },
+    {
+      "exe_sha256": "9aeb1ba8b28a20802f37755b881f6ad1d9e73946e96133e3634b1f62bc8900bd",
+      "game_dir": "Chuzzle Deluxe",
+      "game_exe": "Chuzzle.exe",
+      "installer": "ChuzzleSetup.exe",
+      "md5": "5762cafffd070b48bb1d7cab57aa45c7",
+      "offset": 4618872320,
+      "sha256": "1ee7defa79a3f688c70ac1797c8646e3c6f7e895edcfbfd33312425116a1a1fa",
+      "size": 14206136
+    },
+    {
+      "exe_sha256": "ac53a29c78be0890cfaa6a8a193b211b9ae6c28715bb72152c198142e3a49f9b",
+      "game_dir": "Cosmic Bugs",
+      "game_exe": "CosmicBugs.exe",
+      "installer": "CosmicBugsSetup_20110831.exe",
+      "md5": "a67b2df31ba928ddac101772dcb8b540",
+      "offset": 4652128256,
+      "sha256": "511e5340253b64f49da46e9ba4a484980f742fdca7759c205b9f6f74c81059c3",
+      "size": 15198464
+    },
+    {
+      "exe_sha256": "8701c70f77cce04d39444903e2745d23e1aba3fc00bef110d7c79c6e82960f2b",
+      "game_dir": "Dynomite",
+      "game_exe": "Dynomite.exe",
+      "installer": "DynomiteSetup_20110831.exe",
+      "md5": "042d83cc7183f422553f67d44730be36",
+      "offset": 4786130944,
+      "sha256": "53e9b793077b459df81cdd262b452f62b6d033f2300048724252bde65a144d34",
+      "size": 10338672
+    },
+    {
+      "exe_sha256": "496ff4fae2faa9174688b9ef06033858cd9c98d88e3fd3b98a2995aea4b69581",
+      "game_dir": "Dynomite Deluxe",
+      "game_exe": "Dynomite.exe",
+      "installer": "DynomiteSetup.exe",
+      "md5": "3cc9c9fbbf498f51508a2251ae46bc0e",
+      "offset": 4808090624,
+      "sha256": "7b96cff1498bcccdfe3ded55f71cc98d2ad69ec7babcbb9eac1751dcbcbbb655",
+      "size": 9746552
+    },
+    {
+      "exe_sha256": "2f5dc1078cfec6abf172bacf9d4638908adebf614c218ba08f8d40dfef45584e",
+      "game_dir": "Feeding Frenzy",
+      "game_exe": "FeedingFrenzy.exe",
+      "installer": "FeedingFrenzySetup_20110902.exe",
+      "md5": "761f31d6c25b6befce4c119e86f05c9c",
+      "offset": 5925960704,
+      "sha256": "7ccee56d110cbd2926e2ab656bf3fca17a4e9b4f5a9157707ed3077b3f04e192",
+      "size": 15239024
+    },
+    {
+      "exe_sha256": "1179c1826bfba541a257bf58d7421f29b6013f25032caa6e018e74c157b44b50",
+      "game_dir": "Hammer Heads",
+      "game_exe": "HammerHeads.exe",
+      "installer": "HammerHeadsSetup_20110902.exe",
+      "md5": "ac4ec65a3734b4543b367abbf6fa3fd0",
+      "offset": 6004046848,
+      "sha256": "7d794c434dfa36910c85319b886d4afe2a890c0ad2dd8dd1ff58288b616c574d",
+      "size": 19971720
+    },
+    {
+      "exe_sha256": "72cc20d718980acaa8d64a4452c61acb66930ecd87a1fa4fae8e4451ac75f15a",
+      "game_dir": "Heavy Weapon",
+      "game_exe": "HeavyWeapon.exe",
+      "installer": "HeavyWeaponSetup_20110907.exe",
+      "md5": "d4fb8fe189767cd58380741e183343eb",
+      "offset": 6102253568,
+      "sha256": "bb0dcfb92d8d5a717408a78978f43ab29efdcfa1a5fd289913f354245e949348",
+      "size": 15949168
+    },
+    {
+      "exe_sha256": "ec7f5785636eb791373f525e02aa075c6e101020bf2f047a2376c225493f968b",
+      "game_dir": "Heavy Weapon Deluxe",
+      "game_exe": "HeavyWeapon.exe",
+      "installer": "HeavyWeaponSetup.exe",
+      "md5": "f77242772e51fe2986cbf01bbf093819",
+      "offset": 6146075648,
+      "sha256": "c477a5adab391a3b47502e5a640ae7c0602e39d8df752fb58393f7eb71b3e9ce",
+      "size": 15394800
+    },
+    {
+      "exe_sha256": "6ecd14aac01e4d02ae67f0575a62ba369d6e97889e4f6568cb18a5cf87ed4182",
+      "game_dir": "Hidden Identity - Chicago Blackout",
+      "game_exe": "HiddenIdentity.exe",
+      "installer": "HiddenIdentitySetup-de.exe",
+      "md5": "9084de7e1a9ebb676f1f798e73020774",
+      "offset": 6180042752,
+      "sha256": "4d1ff70665f9f4311892b15a6b0d612245a89bd276e96f2d9734584536f42cc6",
+      "size": 65320480
+    },
+    {
+      "exe_sha256": "bbc3bd88170889e2303f5ac60d21a895cde43069ee254441c03d646f746ce4b0",
+      "game_dir": "Hidden Identity - Chicago Blackout",
+      "game_exe": "HiddenIdentity.exe",
+      "installer": "HiddenIdentitySetup-en.exe",
+      "md5": "c8da4267c59f8423d974cc9d84b57495",
+      "offset": 6245364224,
+      "sha256": "635d48a64378272c36deb7bfa6f99e1845899a1e41d65d32bbbea27488169014",
+      "size": 65518696
+    },
+    {
+      "exe_sha256": "d2bb9c3f6963d311a3e3ffb8fe9c7dce39d6c07fde6feb5cf4d49367aaffacf9",
+      "game_dir": "Hidden Identity - Chicago Blackout",
+      "game_exe": "HiddenIdentity.exe",
+      "installer": "HiddenIdentitySetup-es.exe",
+      "md5": "529ca13f029492ba5f4e94869bd1b27a",
+      "offset": 6310883840,
+      "sha256": "bef01860051fe65a300f0e063d13ceb12bb55c38cd384b5a8b5cc36a7191c70f",
+      "size": 65301392
+    },
+    {
+      "exe_sha256": "250a1af608dd667d2963691168cbe7f1ceccbf08a17266468814def9f65e40a2",
+      "game_dir": "Hidden Identity - Chicago Blackout",
+      "game_exe": "HiddenIdentity.exe",
+      "installer": "HiddenIdentitySetup.exe",
+      "md5": "878728bc62c4c32d9347c0d7e0f18795",
+      "offset": 6376185856,
+      "sha256": "c158cfab4be2df6e4b44d98af14ee17de02012673ba6a6e0a67502b4bbc2ace6",
+      "size": 65525680
+    },
+    {
+      "exe_sha256": "cc28e4be0dce788f84558f479dc0b93441004cb103022cff909ebb9375d70b2c",
+      "game_dir": "Hidden Identity - Chicago Blackout",
+      "game_exe": "HiddenIdentity.exe",
+      "installer": "HiddenIdentitySetup-fr.exe",
+      "md5": "d1a71518f51249c0502c1d37f6f6d61c",
+      "offset": 6441712128,
+      "sha256": "1fb9d79e5d66d27a2fc333c4757eb11882c2e8d1b9fa6b5cbfe93bee8efad347",
+      "size": 65390904
+    },
+    {
+      "exe_sha256": "333bb8b0a9b92ed25157e832d1f0e066ab4808f2e9e7bfa165ed2df948e8d0f8",
+      "game_dir": "Hidden Identity - Chicago Blackout",
+      "game_exe": "HiddenIdentity.exe",
+      "installer": "HiddenIdentitySetup-it.exe",
+      "md5": "cfa7e4648d27f8a4b47ccbe9e926f0b8",
+      "offset": 6507103744,
+      "sha256": "744a1291e8416e5d4c79dfee564a1ac7d1463ecc3505311545d238e0aae273b9",
+      "size": 65296800
+    },
+    {
+      "exe_sha256": "db5560957691a2b77d1de8b7a0f06a2f8834bac45de4c0bf54cb521830c78b56",
+      "game_dir": "Iggle Pop",
+      "game_exe": "IgglePop.exe",
+      "installer": "IgglePopSetup_20110907.exe",
+      "md5": "39115277e5e601595d3ba1c68618a608",
+      "offset": 6588592128,
+      "sha256": "f18431a75767378f7dba6296ea19f22d46d9b4379c3b788dbdfefbf79f351f20",
+      "size": 13049696
+    },
+    {
+      "exe_sha256": "748b1f98fac9b1825e4a2fed6207e1d4d7ea26ac69c326fe7ca9ca548b1a5d71",
+      "game_dir": "Mystery P.I. - The Curious Case of Counterfeit Cove",
+      "game_exe": "MysteryPINewEngland.exe",
+      "installer": "MysteryPICounterfeitCoveSetup_20120801.exe",
+      "md5": "d95bba0296d44a2558b0e4e65e13a5d4",
+      "offset": 7303480320,
+      "sha256": "a23370c02917360e45cbd0d21162c369fe79ece768e86414fadbfa595d915149",
+      "size": 62686336
+    },
+    {
+      "exe_sha256": "42002e429ca972580a0677c9fb1025388d75587936c913b07b3fcc450cdecda8",
+      "game_dir": "Mystery P.I. - The London Caper",
+      "game_exe": "MysteryPILondon.exe",
+      "installer": "MysteryPILondonSetup-de.exe",
+      "md5": "f5fb7418a513c752c8990de8016df805",
+      "offset": 7456126976,
+      "sha256": "fe165429a401bad144749c25cde78bf0dd41ada487c1f58ae7437fc6072b8d90",
+      "size": 45270672
+    },
+    {
+      "exe_sha256": "fbd2117ec91909bce62e12b93de666be056eada1b9bbc949ebc3a3f0b0a089e5",
+      "game_dir": "Mystery P.I. - The London Caper",
+      "game_exe": "MysteryPILondon.exe",
+      "installer": "MysteryPILondonSetup-en.exe",
+      "md5": "3728906f91f304763aeb0927f61ec7d5",
+      "offset": 7501398528,
+      "sha256": "343238f59aeb2a1531bd97858b47aeaa928a2648c5eb8c9361279b7c5033a40e",
+      "size": 45252416
+    },
+    {
+      "exe_sha256": "8c3fb2ef3ea03bb8b6147ee511ffc3e41c2f646ecf10ca39e86bac220f370b09",
+      "game_dir": "Mystery P.I. - The London Caper",
+      "game_exe": "MysteryPILondon.exe",
+      "installer": "MysteryPILondonSetup-es.exe",
+      "md5": "321e360117a31897abb80e5edd0cff17",
+      "offset": 7546651648,
+      "sha256": "3cc76a08470d8f426830f15848f9da1f6d0fa0657de6af031dc2e1160a99c3fa",
+      "size": 45265616
+    },
+    {
+      "exe_sha256": "4765115b25fcc0d851f736a3ce6443f81fff0a3e85668079ecf4f98bc6d96852",
+      "game_dir": "Mystery P.I. - The London Caper",
+      "game_exe": "MysteryPILondon.exe",
+      "installer": "MysteryPILondonSetup.exe",
+      "md5": "741ef64d18fe377015d315a244aa555d",
+      "offset": 7591918080,
+      "sha256": "f3b6b87a40801e5451c0b9229a3ea940c89e0fe705746229432e786a50df740a",
+      "size": 45252384
+    },
+    {
+      "exe_sha256": "42f4df191f92d5d73f13e5c072477e526113fc39ec599a5f98b2d200fec44775",
+      "game_dir": "Mystery P.I. - The London Caper",
+      "game_exe": "MysteryPILondon.exe",
+      "installer": "MysteryPILondonSetup-fr.exe",
+      "md5": "477f759830681d13a6a6b1936c5491ad",
+      "offset": 7637171200,
+      "sha256": "53152a6b52a3c4d7f8887733c02b46647c0a7ae00d6a42c7f26e28a02a68bc10",
+      "size": 45268720
+    },
+    {
+      "exe_sha256": "4134bac0c6c761fd954e55388e006628643d89bf8b8e5af416b7a0c491719e78",
+      "game_dir": "Mystery P.I. - The London Caper",
+      "game_exe": "MysteryPILondon.exe",
+      "installer": "MysteryPILondonSetup-it.exe",
+      "md5": "86642e4d6c1656fe2e45fed1806d8fae",
+      "offset": 7682440704,
+      "sha256": "1f799731247419b6e71ca3c36c53fefa2bddc5cac827cf1325f3c0dc873e28da",
+      "size": 45267408
+    },
+    {
+      "exe_sha256": "19e0a390e8bed78029ff706f8c1000a3be0faeb6267c88da71e326c2a902074e",
+      "game_dir": "Mystery P.I. - Lost in Los Angeles",
+      "game_exe": "MysteryPILosAngeles.exe",
+      "installer": "MysteryPILosAngelesSetup-de.exe",
+      "md5": "a2f9db6e39ece855bdd7be2f4261a85b",
+      "offset": 7771481600,
+      "sha256": "16908aaa81bf33e45635ffd7f7c1dba34dde91cdcfe8359f7ee392e3f9f53663",
+      "size": 43245504
+    },
+    {
+      "exe_sha256": "444f46d55d1fcd1a163bbee962bdeb8653df9f5c8a0ebb6b8556bb0158fa6534",
+      "game_dir": "Mystery P.I. - Lost in Los Angeles",
+      "game_exe": "MysteryPILosAngeles.exe",
+      "installer": "MysteryPILosAngelesSetup-en.exe",
+      "md5": "f1a5fb630b6e40dcdbec80f0e159fb60",
+      "offset": 7814727680,
+      "sha256": "ca4f02713e4294e57371cdedfae537ceffffe9093f49df0952589c2fd1f8802b",
+      "size": 43243816
+    },
+    {
+      "exe_sha256": "2ede6848cdb649f15f7886ebeebebbd18aedfc370c3f2568b779eb704be6fcaf",
+      "game_dir": "Mystery P.I. - Lost in Los Angeles",
+      "game_exe": "MysteryPILosAngeles.exe",
+      "installer": "MysteryPILosAngelesSetup-es.exe",
+      "md5": "e17485e04eb430657ff018ad228ac1eb",
+      "offset": 7857972224,
+      "sha256": "15a889b9efcf49de4107ea2346392f2cccb42dc8888490b376a3ee95976b25ea",
+      "size": 43232976
+    },
+    {
+      "exe_sha256": "4a6ba8ad83a0a96566d8f3c999e1e9ef250c60b770388be77b3bf35ff094c3cb",
+      "game_dir": "Mystery P.I. - Lost in Los Angeles",
+      "game_exe": "MysteryPILosAngeles.exe",
+      "installer": "MysteryPILosAngelesSetup.exe",
+      "md5": "fc9c6cc8768971467c88690c4fe4232e",
+      "offset": 7901206016,
+      "sha256": "b1aabbcfaab2349bcc734c89cd2bbc0731d1d764237213cb13d4b9dc499441f4",
+      "size": 43245432
+    },
+    {
+      "exe_sha256": "2112c43df90f98f518f143137c2f371df347191fe0294130b8e797266732e556",
+      "game_dir": "Mystery P.I. - Lost in Los Angeles",
+      "game_exe": "MysteryPILosAngeles.exe",
+      "installer": "MysteryPILosAngelesSetup-fr.exe",
+      "md5": "0628b6139641cf6cfc408c915a4970d8",
+      "offset": 7944452096,
+      "sha256": "d0e8b76e721ec3b57561a0d9ecc7919c074bb82f9d94010cf29b2dca49cf7d8c",
+      "size": 43233032
+    },
+    {
+      "exe_sha256": "0a5d831b9428e5b3a60a56eb48c9aed5d08ef273a8c60ce50b9ea0e5a5d344cc",
+      "game_dir": "Mystery P.I. - Lost in Los Angeles",
+      "game_exe": "MysteryPILosAngeles.exe",
+      "installer": "MysteryPILosAngelesSetup-it.exe",
+      "md5": "c273d15ad7b0808610433afcfe535db3",
+      "offset": 7987685888,
+      "sha256": "54c612134208fe2c07417442c3106a9bea35cb5c0920ad4806bad1687e574c99",
+      "size": 43232672
+    },
+    {
+      "exe_sha256": "094517fa607e8293ee47402ffdbf9cf93177b9757755ad8de68b4d79965a21af",
+      "game_dir": "Mystery PI - The New York Fortune",
+      "game_exe": "MysteryPINewYork.exe",
+      "installer": "MysteryPINewYorkSetup-de.exe",
+      "md5": "b5d0d467df4527aaa9da74e103789f7c",
+      "offset": 8030919168,
+      "sha256": "f610f90e6c83c64a0f672e0e9049560c3cf0cee2d595b441bddf222499f9f38f",
+      "size": 36581576
+    },
+    {
+      "exe_sha256": "8b046a4ee0cdf42234798dbe283df54aeef95baec772561921c8683b10e9045e",
+      "game_dir": "Mystery PI - The New York Fortune",
+      "game_exe": "MysteryPINewYork.exe",
+      "installer": "MysteryPINewYorkSetup-en.exe",
+      "md5": "12110aa9b29daf902bbeada08b391fdc",
+      "offset": 8067501568,
+      "sha256": "4e5712cfba529ede235e4ed213959f98e1c2a77df6e6d4321bdfbea0953c38ea",
+      "size": 35946264
+    },
+    {
+      "exe_sha256": "5b3fa906d0a557c1d550d11fbbb925a05ba6b9488c2d6ac0d6ad5c476da30074",
+      "game_dir": "Mystery PI - The New York Fortune",
+      "game_exe": "MysteryPINewYork.exe",
+      "installer": "MysteryPINewYorkSetup-es.exe",
+      "md5": "fb65f39e68d12cecf14a7da2b8645038",
+      "offset": 8103448576,
+      "sha256": "0946f8fccbf93599d9b033a0249f173ab047d32423108e81dbfd3b296468e36d",
+      "size": 36663528
+    },
+    {
+      "exe_sha256": "43af9b756bedb144d4d8cb69133cf035ae507e45c10e70faaecc2ccd80909456",
+      "game_dir": "Mystery PI - The New York Fortune",
+      "game_exe": "MysteryPINewYork.exe",
+      "installer": "MysteryPINewYorkSetup.exe",
+      "md5": "0e5469d3c7c73858799d701f4a6967e4",
+      "offset": 8140112896,
+      "sha256": "ba54e614ae929f0786f97b195043e4bf976bb7be7ec947a0a191f9fc60b4d963",
+      "size": 35923496
+    },
+    {
+      "exe_sha256": "54e6157972dae96e53a6f70303cc75b47f2103acbb5867e54d1b430608cd5702",
+      "game_dir": "Mystery PI - The New York Fortune",
+      "game_exe": "MysteryPINewYork.exe",
+      "installer": "MysteryPINewYorkSetup-fr.exe",
+      "md5": "bc42d10985e6b0ad58871e3f48ab5692",
+      "offset": 8176037376,
+      "sha256": "a37ae0a587a1e6e76fc0825a77041ee960dea49d438add9615fb4b10313e539c",
+      "size": 36647136
+    },
+    {
+      "exe_sha256": "8f4798629194e7a2bda01ab8b7f7191647728f92b5588480731a6b3f1e8ba982",
+      "game_dir": "Mystery PI - The New York Fortune",
+      "game_exe": "MysteryPINewYork.exe",
+      "installer": "MysteryPINewYorkSetup-it.exe",
+      "md5": "7c0c3e77688e15643e8113cf58d91a5f",
+      "offset": 8212685312,
+      "sha256": "f591b660a07a1ceb7f25a11d2d7e9c041e44a49a4e9e94409b471132fa7544d8",
+      "size": 36555816
+    },
+    {
+      "exe_sha256": "5435af87c2d9658d916113c944f5fc716bdfeb8be2f029501fe8c4b9c0b90956",
+      "game_dir": "Mystery P.I. - Stolen in San Francisco",
+      "game_exe": "MysteryPISanFrancisco.exe",
+      "installer": "MysteryPISanFranciscoSetup-de.exe",
+      "md5": "5dd976815e602edc4672f8c5a222866d",
+      "offset": 8357232128,
+      "sha256": "5ee33db8b7ac27c04af2c45c677417e388cf2019c690cab6d96172f8149e496d",
+      "size": 63232112
+    },
+    {
+      "exe_sha256": "98698e5ee1edac713748252b5c6bf3195cab393f83e42277f8fa50a3595cbc7f",
+      "game_dir": "Mystery P.I. - Stolen in San Francisco",
+      "game_exe": "MysteryPISanFrancisco.exe",
+      "installer": "MysteryPISanFranciscoSetup-en.exe",
+      "md5": "4926a78351646e015b13f424b8bb0697",
+      "offset": 8420465152,
+      "sha256": "c4049096619ceab378669745e056a220a6a047f8974f568d3664605b992372ce",
+      "size": 57677376
+    },
+    {
+      "exe_sha256": "11d4b1d34b6d6114b94ba22ae7eb4ef268c15e61bdbbffb490ae32e79a26bd8a",
+      "game_dir": "Mystery P.I. - Stolen in San Francisco",
+      "game_exe": "MysteryPISanFrancisco.exe",
+      "installer": "MysteryPISanFranciscoSetup-es.exe",
+      "md5": "a63ab4a45e748d190fda98b093a47ce5",
+      "offset": 8478143488,
+      "sha256": "afda5865efb877dbfe07b38b8e5bc9833c2e42b8ce30535759671ed86b1cde4a",
+      "size": 63336696
+    },
+    {
+      "exe_sha256": "10327af3126ce7b8bd1c690358466ad09a26e3afecc0e133a24e9e2ffff1486e",
+      "game_dir": "Mystery P.I. - Stolen in San Francisco",
+      "game_exe": "MysteryPISanFrancisco.exe",
+      "installer": "MysteryPISanFranciscoSetup.exe",
+      "md5": "a648bdfbe8bda75c26bc66ef7edff909",
+      "offset": 8541480960,
+      "sha256": "8e2ce2c063d8a981bc7617d296035ae874806024d90fcc461c35298fd6f8b18e",
+      "size": 57678360
+    },
+    {
+      "exe_sha256": "d26497aa6c1805f0162ccdc10ad5b3da442d0cb917dd7556fd26e8fb6b4d85e2",
+      "game_dir": "Mystery P.I. - Stolen in San Francisco",
+      "game_exe": "MysteryPISanFrancisco.exe",
+      "installer": "MysteryPISanFranciscoSetup-fr.exe",
+      "md5": "e77b7784dbca636ec461b1fd5a5a0f88",
+      "offset": 8599160320,
+      "sha256": "990620aaee85d4595d491c05212a172c0e6a5afe0ec33dd4356ccf3173d17501",
+      "size": 63230616
+    },
+    {
+      "exe_sha256": "54c422a499db762c55972fb20b6726b20388a00a94f44865fc4609b994bf06ba",
+      "game_dir": "Mystery P.I. - Stolen in San Francisco",
+      "game_exe": "MysteryPISanFrancisco.exe",
+      "installer": "MysteryPISanFranciscoSetup-it.exe",
+      "md5": "ceb5e6427c38d2a1016f53916d958f21",
+      "offset": 8662391808,
+      "sha256": "1c3591f9a3f5fdeb4afd1be73e52cae53b7141b17e6e1175c5e8b1fd2153023e",
+      "size": 63231912
+    },
+    {
+      "exe_sha256": "63115bae4eec53ae16768955c4681e4fbf37d156652ef35798f4338db55d3f2a",
+      "game_dir": "Mystery PI",
+      "game_exe": "MysteryPI.exe",
+      "installer": "MysteryPISetup-de.exe",
+      "md5": "5f4651a223205f0f9ca167ed8a7381b0",
+      "offset": 8725624320,
+      "sha256": "c21f17343c7f272a9826091af5e96fb381d3b45de5f3157bdc46f0398af4a832",
+      "size": 38605792
+    },
+    {
+      "exe_sha256": "1ad67d90194d55d8fc1c77825c29584db5f6f5df923997b641f11b117ed75305",
+      "game_dir": "Mystery PI",
+      "game_exe": "MysteryPI.exe",
+      "installer": "MysteryPISetup-en.exe",
+      "md5": "c8f044362113a9ed76f0da23a50b0a59",
+      "offset": 8764230656,
+      "sha256": "728f2627a61621bee8d97a7db47aa6609f3b9481ceaa9e60c8d5f022a6c58a80",
+      "size": 37949096
+    },
+    {
+      "exe_sha256": "ed4b1849598bc9532cc0c3bff82acfeb79f939bdc818b463bf39e976fc7d4b2b",
+      "game_dir": "Mystery PI",
+      "game_exe": "MysteryPI.exe",
+      "installer": "MysteryPISetup-es.exe",
+      "md5": "f6d6867700cda98a2d248e40f32f514d",
+      "offset": 8802180608,
+      "sha256": "3a19fcd7727dee55a3e6746572f1dece7f859d1498c473adc3355e47ad8961fd",
+      "size": 38617752
+    },
+    {
+      "exe_sha256": "dda3b148581b04f2b3241db786b453b407ac601450168f0ce2547dbc5af757ae",
+      "game_dir": "Mystery PI",
+      "game_exe": "MysteryPI.exe",
+      "installer": "MysteryPISetup.exe",
+      "md5": "309675c948cf69aa1db18e61390c466b",
+      "offset": 8840799232,
+      "sha256": "81f5d729357af0f1940437fd510a27b2fff24b46ed7c04b9cb8076f5196fec3a",
+      "size": 37950248
+    },
+    {
+      "exe_sha256": "8e7d91e81fc3de9f3f947e5411c2255e55d51363705ca6b4ef964543eeadf102",
+      "game_dir": "Mystery PI",
+      "game_exe": "MysteryPI.exe",
+      "installer": "MysteryPISetup-fr.exe",
+      "md5": "9bcf2ad700093a1c0be69fbb7b5c9bfd",
+      "offset": 8878750208,
+      "sha256": "0efcc5faac0d931f1eba8a8bc9aee1080f74d91dc1d15d0bf2c1fbcfaa60fc87",
+      "size": 38623392
+    },
+    {
+      "exe_sha256": "fe19f4f69d15f817aa3e0b4e5c5f90e969110fce5ff07e548e874fe459efee41",
+      "game_dir": "Mystery PI",
+      "game_exe": "MysteryPI.exe",
+      "installer": "MysteryPISetup-it.exe",
+      "md5": "16bd7934e122fc4a9d517b9a551c76b1",
+      "offset": 8917374464,
+      "sha256": "0dd2a440d7177348d31c8d2bd1e2214575b6590a78e80a3b500c5168dc89d519",
+      "size": 38646656
+    },
+    {
+      "exe_sha256": "ba6fd7128c057d47470942acab89116127f75933e31de8e195953529cdb5f9a5",
+      "game_dir": "Mystery PI - The Vegas Heist",
+      "game_exe": "MysteryPIVegas.exe",
+      "installer": "MysteryPIVegasSetup-de.exe",
+      "md5": "f6ae6b5dd69e8fb712dabbc7013aae2e",
+      "offset": 8956021760,
+      "sha256": "fb8268b9bf2ca8d0914ba016aad2f7c221fc9ff84d5355d313d4e2279c56d173",
+      "size": 37941192
+    },
+    {
+      "exe_sha256": "bd0e98e95234d42e279aad23eaa9f540078c75a5b20540a7596480ff3a396d2a",
+      "game_dir": "Mystery PI - The Vegas Heist",
+      "game_exe": "MysteryPIVegas.exe",
+      "installer": "MysteryPIVegasSetup-en.exe",
+      "md5": "02aa77a416b366bfcca8ebb9c224c3a1",
+      "offset": 8993963520,
+      "sha256": "9c1dae916704b3ce32807a8cdd2aa711ddae1cd7f42dfda3812e13234c49982b",
+      "size": 37039008
+    },
+    {
+      "exe_sha256": "e728b0bf0d87dd540742ab02ad8d01b5fffba3349f7bbf40c1e59b0cfc7e0393",
+      "game_dir": "Mystery PI - The Vegas Heist",
+      "game_exe": "MysteryPIVegas.exe",
+      "installer": "MysteryPIVegasSetup-es.exe",
+      "md5": "78d9a00f6327c0b9082934eba53a7242",
+      "offset": 9031003136,
+      "sha256": "cd55baf5860f12bca56bdda5d5b4ec1f53fe6d5252586ce1b561f0f6ca205570",
+      "size": 37941016
+    },
+    {
+      "exe_sha256": "b3b66aac76d5e3f517f85a20c27e03954b64908c9b9fb44d33817cdba74066c8",
+      "game_dir": "Mystery PI - The Vegas Heist",
+      "game_exe": "MysteryPIVegas.exe",
+      "installer": "MysteryPIVegasSetup.exe",
+      "md5": "002a956698600a9cd57794983af48c65",
+      "offset": 9068944896,
+      "sha256": "295b3ad02a90bd384e93be417f34f4ffd04cdf38fb86fa5ca6f4378921120a97",
+      "size": 37051520
+    },
+    {
+      "exe_sha256": "d85b8ae999b073558b44924f566a3f3facd3dbaed6b3753febc900f42cac315c",
+      "game_dir": "Mystery PI - The Vegas Heist",
+      "game_exe": "MysteryPIVegas.exe",
+      "installer": "MysteryPIVegasSetup-fr.exe",
+      "md5": "807c21d5b97e25e2fa93449d916ccaf1",
+      "offset": 9105997312,
+      "sha256": "eee60219d9e19e6b5afb2b6c1819d3817d7b064ce07a5c5eac12f206ead3efed",
+      "size": 37939664
+    },
+    {
+      "exe_sha256": "e14e32e3388dbc9d3e7a1fdb50e6914944d78c1cddf60696ab5f1cf40c9f752b",
+      "game_dir": "Mystery PI - The Vegas Heist",
+      "game_exe": "MysteryPIVegas.exe",
+      "installer": "MysteryPIVegasSetup-it.exe",
+      "md5": "2c1362c2c4d556fca5fb077d129c1e02",
+      "offset": 9143937536,
+      "sha256": "b468a8771802a752b84d014b66ffcd145d417b056ca0ec0b268281919a27529c",
+      "size": 37908280
+    },
+    {
+      "exe_sha256": "2c6bab7230ee6a8a4ceb93677f99dfcbefc7554e478416e9425194f13f3da818",
+      "game_dir": "Mystery Solitaire Secret Island",
+      "game_exe": "MysterySolitaire.exe",
+      "installer": "MysterySolitaireSetup_20110913.exe",
+      "md5": "088e1875791ac9c18fd7073bb818e20c",
+      "offset": 9181846528,
+      "sha256": "8e58f927d4c62ef5e25449bb849ec5272b800c7ce39060c86a9aba26b4c4e449",
+      "size": 24081824
+    },
+    {
+      "exe_sha256": "0b658b47816dc1a5f8ad1bac32e2a8a19e9dd44107332034cbb5a75ddf11a4e7",
+      "game_dir": "Mystery Solitaire Secret Island",
+      "game_exe": "MysterySolitaire.exe",
+      "installer": "MysterySolitaireSetup-de.exe",
+      "md5": "ed7879cba84510004ee2b089c659c290",
+      "offset": 9205928960,
+      "sha256": "e3b6c3f3e6c58b98ac89cb19495692d27a9dc3340be5db694eb01cd816bbe3bc",
+      "size": 19484744
+    },
+    {
+      "exe_sha256": "01293b9dc9ad4299067addc24c3401d1ab3d36a4a8b745a1a71756ffab5face6",
+      "game_dir": "Mystery Solitaire Secret Island",
+      "game_exe": "MysterySolitaire.exe",
+      "installer": "MysterySolitaireSetup-en.exe",
+      "md5": "f81b7c47f779f5b654d63e13f867cd13",
+      "offset": 9225414656,
+      "sha256": "b8c70a519530a8501c8fd0db39ae86c65d5ec3f5b8fc5c888db7a9a47dd8f50b",
+      "size": 18197552
+    },
+    {
+      "exe_sha256": "8a7d770b565621d4b5ac156beb932912d79d78471b0ca3ff36b2c40f828ade7a",
+      "game_dir": "Mystery Solitaire Secret Island",
+      "game_exe": "MysterySolitaire.exe",
+      "installer": "MysterySolitaireSetup-es.exe",
+      "md5": "17e73ab0cdc68e4bfbcd5a8062bd529c",
+      "offset": 9243613184,
+      "sha256": "21bafcbb1313dce056d198fa29c3432d5ac57fc6ed466b12967863ecf73767cd",
+      "size": 19477560
+    },
+    {
+      "exe_sha256": "3d1eb2e73fa35639854a1d21422e5c8443a1fbb20eed01b82401816090032f7a",
+      "game_dir": "Mystery Solitaire Secret Island",
+      "game_exe": "MysterySolitaire.exe",
+      "installer": "MysterySolitaireSetup.exe",
+      "md5": "d06dc885ff717ac8a6155f57aeb8d165",
+      "offset": 9263091712,
+      "sha256": "c5dde0954adb3f91e76e30088f4b85382fdad8e9f4df80af517eadcfadd5627e",
+      "size": 18198552
+    },
+    {
+      "exe_sha256": "e7eaa77616e65573efa60c7fbde591dc04b32d71881ce3ad03bdab861e9e6458",
+      "game_dir": "Mystery Solitaire Secret Island",
+      "game_exe": "MysterySolitaire.exe",
+      "installer": "MysterySolitaireSetup-fr.exe",
+      "md5": "775bba8514e309a0894f74dd96b819fd",
+      "offset": 9281291264,
+      "sha256": "25c03b2b004c8dde78829294339d1e5f5db2bc8ea9b8befe7f0ba6bd17e652c0",
+      "size": 19486784
+    },
+    {
+      "exe_sha256": "7a94ea5b47ca40a1451bb27d4537760074aa578b1142618504b9811e887ee167",
+      "game_dir": "Mystery Solitaire Secret Island",
+      "game_exe": "MysterySolitaire.exe",
+      "installer": "MysterySolitaireSetup-it.exe",
+      "md5": "3ea3c0a59ed627dac30d2b14545fceba",
+      "offset": 9300779008,
+      "sha256": "e9f18c2e4eb98ea5cf70f0b603a5470d652e06bc62a2e55d248896cebab34abc",
+      "size": 19481432
+    },
+    {
+      "exe_sha256": "3e97f4ed2ca1a21c479952e6112b39700d91b780c5e1c25c1ccdb0824b26ee13",
+      "game_dir": "Peggle Nights Deluxe",
+      "game_exe": "PeggleNights.exe",
+      "installer": "PeggleNightsSetup_1_1.exe",
+      "md5": "accf24ff0878556dfed0c2f277a5961a",
+      "offset": 9547947520,
+      "sha256": "d5d47f55c06ee814ecba9dbf8ad6b77e3bc779962129c4d232775ab3b055a171",
+      "size": 31644608
+    },
+    {
+      "exe_sha256": "85e08eedcf90896ca775aff0b054773562b97c9826f3cf2629e4f809b3d01ea8",
+      "game_dir": "Peggle Nights Deluxe",
+      "game_exe": "PeggleNights.exe",
+      "installer": "PeggleNightsSetup_1_2.exe",
+      "md5": "c167d448149efc3e72af47cd272b8b91",
+      "offset": 9579592704,
+      "sha256": "c95194c794367f8a43327ed4a8802d22247070b13400108a50acdfe39a0ad29f",
+      "size": 32770400
+    },
+    {
+      "exe_sha256": "3bd809f0f62f5985249589dc47e0a5b1c0d583ff076829abc06ec193dfc58735",
+      "game_dir": "Peggle Nights",
+      "game_exe": "PeggleNights.exe",
+      "installer": "PeggleNightsSetup_20120803.exe",
+      "md5": "7379a811e28fc0c55c50afbef86fc056",
+      "offset": 9612363776,
+      "sha256": "aeaca8f63579803635deab96b34000409a4c685c3500fb62fb36aa482720b0d3",
+      "size": 32950112
+    },
+    {
+      "exe_sha256": "36e9b8fea88d7251ef70ff4b969fd9e9ffbd010b2d94bc7078b9a5fc9f5720a9",
+      "game_dir": "Peggle Nights",
+      "game_exe": "PeggleNights.exe",
+      "installer": "PeggleNightsSetup.exe",
+      "md5": "296239c67356277449375ad86179155c",
+      "offset": 9719343104,
+      "sha256": "635d34515de543729fccc6d50f31fcee2e6c1eab8fa642ef8fe0d05ddde8eb8d",
+      "size": 32765936
+    },
+    {
+      "exe_sha256": "7bfe4056d7d14ae85f79567a0abf403cb9c4d7dfef6c868d25b4e0bef5e04e0b",
+      "game_dir": "Peggle Deluxe",
+      "game_exe": "Peggle.exe",
+      "installer": "PeggleSetup.exe",
+      "md5": "ac8ad64dba2fc39de0899b9aab0a9796",
+      "offset": 9887802368,
+      "sha256": "3060cb8644dc85937f695183a1be70a62aef15aa365036aac3d18f517f3d1bc7",
+      "size": 21835520
+    },
+    {
+      "exe_sha256": "d95b5b25c2b2e5252c55c7f994216a4ea71b0512d1060bcc56356da3a4221c2c",
+      "game_dir": "PizzaFrenzy",
+      "game_exe": "PizzaFrenzy.exe",
+      "installer": "PizzaFrenzySetup_20110913.exe",
+      "md5": "2f5c5e5a6fa1715f49388f89a2f868c2",
+      "offset": 9991045120,
+      "sha256": "219c117e04972e19722175fa79ed97f6d68185327153488e328f66f63a371cc2",
+      "size": 13116440
+    },
+    {
+      "exe_sha256": "740881605999946219f3c7b95914d84c15d7fca018ad4d05edb60774016ff09f",
+      "game_dir": "Plants vs. Zombies",
+      "game_exe": "PlantsVsZombies.exe",
+      "installer": "PlantsVsZombies_20110922_EN_3_1.exe",
+      "md5": "de23cdebf6842a725646c5bfa31ad38c",
+      "offset": 10231597056,
+      "sha256": "ee276706679fa28fd0310cca7bcd35ff8d4fdeb9335affdd9555bf491ee39995",
+      "size": 42708728
+    },
+    {
+      "exe_sha256": "65285eced8d4bbbae1f3119cbe043506b08934e064c57534f2632f16ae2a62f6",
+      "game_dir": "Plants vs. Zombies",
+      "game_exe": "PlantsVsZombies.exe",
+      "installer": "PlantsVsZombiesSetup_1_1.exe",
+      "md5": "dcdf4b33d546976e8daa73bff3236cfd",
+      "offset": 10557267968,
+      "sha256": "d691f27471ece132dcb19fa9afde4cf8f245137f91b567354f1f998a5c85ff0c",
+      "size": 27981384
+    },
+    {
+      "exe_sha256": "f8b6de3a7d71c80f88c6a9ff075eec6af3bb001b3eef4ef31ed05b9243647005",
+      "game_dir": "Plants vs. Zombies",
+      "game_exe": "PlantsVsZombies.exe",
+      "installer": "PlantsVsZombiesSetup_1_2.exe",
+      "md5": "506af5215b389f1cbe41d390eb0db259",
+      "offset": 10585250304,
+      "sha256": "833143111ce1001e68f63e59c06728e75e8440bdb980ce878fa19f9483a3e5b2",
+      "size": 32649824
+    },
+    {
+      "exe_sha256": "af602a8c447291ce462cd2e7b805ec0d0a952cfc241fbef1f1ef2f6b5919b273",
+      "game_dir": "Plants vs. Zombies",
+      "game_exe": "PlantsVsZombies.exe",
+      "installer": "PlantsVsZombiesSetup_1_3.exe",
+      "md5": "6bf6de30b63fb1f7c062b24324a81564",
+      "offset": 10617901056,
+      "sha256": "13ec63838b3c6c2a0f55080dc20d457afb90374764aa09b87280ebec0d722296",
+      "size": 28007736
+    },
+    {
+      "exe_sha256": "173af1e1d6e8374d6d6071e79d2cde49b5f364fbb076cb82e5083a3d813408ea",
+      "game_dir": "Plants vs. Zombies",
+      "game_exe": "PlantsVsZombies.exe",
+      "installer": "PlantsVsZombiesSetup_20110727_2_1.exe",
+      "md5": "95c188d0e4bff425431bcdfd49d06d25",
+      "offset": 10645909504,
+      "sha256": "4b4bb4d19fb639e5698983e39d7ad061c7667bcec19056560532c7ad0d67d0e4",
+      "size": 42747968
+    },
+    {
+      "exe_sha256": "9207f1410d6a7899ba768f76fb339b9a25c4c643515edebaf439ccc7a74e968f",
+      "game_dir": "Plants vs. Zombies",
+      "game_exe": "PlantsVsZombies.exe",
+      "installer": "PlantsVsZombiesSetup_20120812.exe",
+      "md5": "5d87b8ea168b8aa7d7677465ff0f8e3b",
+      "offset": 10743251968,
+      "sha256": "35518dc0748cfd944d3b85d8e7eb8faad47f4840adf68f3698b61273104db20a",
+      "size": 42735328
+    },
+    {
+      "exe_sha256": "e047b2d87d3f452dc730c3099f6250b2288353d38567accb9610c030c3da3e32",
+      "game_dir": "Pflanzen gegen Zombies",
+      "game_exe": "PlantsVsZombies.exe",
+      "installer": "PlantsVsZombiesSetup-de.exe",
+      "md5": "fbaccc8aa4e688696b47359c71d5bc4a",
+      "offset": 10785988096,
+      "sha256": "435faf3ec65996534b374ea70eba4f42795faa5eba618e9ea21024997655de46",
+      "size": 39371232
+    },
+    {
+      "exe_sha256": "5f650f52d12751e08b63e590edb0d9b9f09d087cea900baa0eb39e4af8eda251",
+      "game_dir": "Plants vs. Zombies",
+      "game_exe": "PlantsVsZombies.exe",
+      "installer": "PlantsVsZombiesSetup-en.exe",
+      "md5": "d480b1ac84f885062c4d72213cc63756",
+      "offset": 10825359872,
+      "sha256": "c0216706fc9a3d2ef9873ca8cbff8aefd47c5f6d60d1a47e9a4f644cbbeafa6e",
+      "size": 42742088
+    },
+    {
+      "exe_sha256": "e1f9676b49b52fc4878df133cba428eaa7e37ff00226d37d9ebdc05bf3cc3293",
+      "game_dir": "Plantas contra Zombis",
+      "game_exe": "PlantsVsZombies.exe",
+      "installer": "PlantsVsZombiesSetup-es.exe",
+      "md5": "ae632c61a59cd216633d10cefb49f76d",
+      "offset": 10868102656,
+      "sha256": "f18ac9cd0611d7890a1e5944b2b6d5aa94db486adfb0bd68b9ea4bbba5ca3eb2",
+      "size": 39339584
+    },
+    {
+      "exe_sha256": "173af1e1d6e8374d6d6071e79d2cde49b5f364fbb076cb82e5083a3d813408ea",
+      "game_dir": "Plants vs. Zombies",
+      "game_exe": "PlantsVsZombies.exe",
+      "installer": "PlantsVsZombiesSetup.exe",
+      "md5": "95c188d0e4bff425431bcdfd49d06d25",
+      "offset": 10907443200,
+      "sha256": "4b4bb4d19fb639e5698983e39d7ad061c7667bcec19056560532c7ad0d67d0e4",
+      "size": 42747968
+    },
+    {
+      "exe_sha256": "9e1874470a08f79ff4bac129d6eedcb8c87134be2a0a875a95abb9b7ad00a89f",
+      "game_dir": "Plantes contre Zombies",
+      "game_exe": "PlantsVsZombies.exe",
+      "installer": "PlantsVsZombiesSetup-fr.exe",
+      "md5": "bae74fabb10622741b1ae3a780c904b0",
+      "offset": 10950192128,
+      "sha256": "b69f3ec9d6790fe5bf9d57931b311f62bb3c7c607e85d3f8ffe5ab027ee38218",
+      "size": 39360600
+    },
+    {
+      "exe_sha256": "323031bdba532206ab993a97703de5d68d7729646b6c966ed4050eb0af77bcb5",
+      "game_dir": "Piante contro zombi",
+      "game_exe": "PlantsVsZombies.exe",
+      "installer": "PlantsVsZombiesSetup-it.exe",
+      "md5": "91bed153595008a50543fe5cd7fac41e",
+      "offset": 10989553664,
+      "sha256": "4911e1f62847e128a8d9509e1948abd6ee436bdc4a241fb7a3f6d12c8813f5d4",
+      "size": 39353048
+    },
+    {
+      "exe_sha256": "139e344839654d32590b3083a5989bc1e39d03369ee649494ed320b72ae90e92",
+      "game_dir": "Rocket Mania",
+      "game_exe": "RocketMania.exe",
+      "installer": "RocketManiaSetup_20110913.exe",
+      "md5": "b77ee680279b50e2477579612ba414d3",
+      "offset": 11148236288,
+      "sha256": "5ed9e4a162c241e670bb6af16a1e32e454ae76f3e5e4a37a1d4f7b750edbab19",
+      "size": 11577744
+    },
+    {
+      "exe_sha256": "1a8ad705fdd8d981bde1b4f13094794bf0521bc127b26b9533ecd70b08782205",
+      "game_dir": "Talismania",
+      "game_exe": "Talismania.exe",
+      "installer": "TalismaniaSetup_20110913.exe",
+      "md5": "d613417e84045a22c21454eccf50e5a4",
+      "offset": 11287227904,
+      "sha256": "6ca55e9edd319c4ab2f6d7ba985b5e30f9f7135ca55621b3973e1b89807b4dc8",
+      "size": 21479200
+    },
+    {
+      "exe_sha256": "b9bc81c0a7e20f4449aa7b98436048adbd484b384f47a0659c1f23fe534d3154",
+      "game_dir": "Typer Shark",
+      "game_exe": "TyperShark.exe",
+      "installer": "TyperSharkSetup_20110913.exe",
+      "md5": "6316729f7a1002f5e52852d177ca6b46",
+      "offset": 11481389056,
+      "sha256": "09fdcc4672a2d1be20f3aae5b2e13982d3e639c90184f6a72cb8cf69c2a5b1db",
+      "size": 12499488
+    },
+    {
+      "exe_sha256": "44b1749106a2b626550253295d75a161337d17cc4056297e3ae69f0d63237069",
+      "game_dir": "Vacation Quest - Australia",
+      "game_exe": "VacationQuestAustralia.exe",
+      "installer": "VacationQuestAustraliaSetup_20120801.exe",
+      "md5": "8c8c63ffa6b8f89a2ad1fc358ffe2a69",
+      "offset": 11846508544,
+      "sha256": "9fe9c228356ebfec3a82632c43fa9d151ca45838156f88a92722d859629207ab",
+      "size": 67426496
+    },
+    {
+      "exe_sha256": "be1d34cffdcea1912268a83e472319fc9dce5aa9620330fbe64b55bc62414a19",
+      "game_dir": "Venice",
+      "game_exe": "Venice.exe",
+      "installer": "VeniceSetup_20110913.exe",
+      "md5": "e9267b5a4a8635465b0c33e38dec6343",
+      "offset": 12472981504,
+      "sha256": "76f76e8d5eb8d59d09d93e67ba49fba24f05c310c89cd202f3f3d127ddf04939",
+      "size": 24546576
+    },
+    {
+      "exe_sha256": "1b6a4b3664a3dda60e62f5c688ec1596ce0f25a36da5366be39841c6851d1690",
+      "game_dir": "Water Bugs",
+      "game_exe": "WaterBugs.exe",
+      "installer": "WaterBugsSetup_20110913.exe",
+      "md5": "9ea65ecc7b1880c0c15f31095f98a582",
+      "offset": 12600464896,
+      "sha256": "49d0acd0d1ec9078769ca4fe5580f0c88cb92e45659c12c82783f9e8848f5550",
+      "size": 17567632
+    },
+    {
+      "exe_sha256": "14d68a8e745b45230d46e43384d43fc6a692df082e0c969d097a399bead96334",
+      "game_dir": "The Wizard's Pen",
+      "game_exe": "WizardsPen.exe",
+      "installer": "WizardsPenSetup_20110913.exe",
+      "md5": "04b03d70190c88f54a696b34121e36dc",
+      "offset": 12686772736,
+      "sha256": "eba248271553a4f9f12614dd436bdc7c944380c28168ca90d8e92935fd0e39b4",
+      "size": 50156216
+    },
+    {
+      "exe_sha256": "7f6661d7b698a60751243c986f7e59d2aee66bd5c715d24eeb2f83a35fb90d78",
+      "game_dir": "The Wizard's Pen",
+      "game_exe": "WizardsPen.exe",
+      "installer": "WizardsPenSetup-de.exe",
+      "md5": "5e9f396985e0e718bf917dc4321d571a",
+      "offset": 12736929792,
+      "sha256": "de2e7bf2ba069863c5ecc6bf2ea8286d60f483d7cd100425412d34af03bb48ec",
+      "size": 44707656
+    },
+    {
+      "exe_sha256": "60bcd635f4f898f8b5d1a6ab0e76ab71cd06f3cfcde1cd315d867f82a421a7bd",
+      "game_dir": "The Wizard's Pen",
+      "game_exe": "WizardsPen.exe",
+      "installer": "WizardsPenSetup-en.exe",
+      "md5": "32f3a23d3c2425ec26b03c40af66bd5e",
+      "offset": 12781638144,
+      "sha256": "908c6dba776c3760348c6d88c209c7983b95d06de43e96927b5c352778d33005",
+      "size": 44667496
+    },
+    {
+      "exe_sha256": "016f2a1753192413c1345390ce3cd6337039381941460dbd9133128c04b44ecb",
+      "game_dir": "The Wizard's Pen",
+      "game_exe": "WizardsPen.exe",
+      "installer": "WizardsPenSetup-es.exe",
+      "md5": "4e5ee375b6e31b000ba2baa0759d5708",
+      "offset": 12826306560,
+      "sha256": "222a45c51dbb286fd3eebb9b27f1fea387ed79df1f3cccc14228cc1417e82951",
+      "size": 44693104
+    },
+    {
+      "exe_sha256": "b7f028b3d0bf6f6aad26f090b368e1b9a964eae00cf3ea92fac65a51a9ca4c7f",
+      "game_dir": "The Wizard's Pen",
+      "game_exe": "WizardsPen.exe",
+      "installer": "WizardsPenSetup.exe",
+      "md5": "66d049d7517590e27d1d419c0eeaddde",
+      "offset": 12871000576,
+      "sha256": "aead2e056a01137ac775268f821d733eb9cf02c37e12cf5ac7073f8160c1a160",
+      "size": 44646896
+    },
+    {
+      "exe_sha256": "3485f167ead257b03672ffe9f40a9ff470de97f5530d3f1e9320c2b32747765a",
+      "game_dir": "The Wizard's Pen",
+      "game_exe": "WizardsPen.exe",
+      "installer": "WizardsPenSetup-fr.exe",
+      "md5": "d088386212e83573cfbaf4d92dbc019f",
+      "offset": 12915648000,
+      "sha256": "c6842b8d12f4ec94657d7634afe4416f920a09c3ddb5c1178d7c82f274683fa8",
+      "size": 44698640
+    },
+    {
+      "exe_sha256": "bc66402d3f716458cc39b730b6c2de424119b28549bdd2b72a2bfd73a98d23aa",
+      "game_dir": "The Wizard's Pen",
+      "game_exe": "WizardsPen.exe",
+      "installer": "WizardsPenSetup-it.exe",
+      "md5": "773d9c1c29f1d1aa83a32001bcb8f4e6",
+      "offset": 12960347648,
+      "sha256": "c0ad4abd6688b4984ea856bfd84e6acba3560f3c3c6759af62e9b4dafbc89a94",
+      "size": 44694416
+    },
+    {
+      "exe_sha256": "be45e2b483d83f22e118d17c1c84e5dc2c6c7ec84f346445fca9fef92027a76d",
+      "game_dir": "Zuma Deluxe",
+      "game_exe": "Zuma.exe",
+      "installer": "ZumaSetup_2_1.exe",
+      "md5": "a76a2bc383b44adfe4c0fc97342fb4a9",
+      "offset": 13091335168,
+      "sha256": "0991d37999f0247072952387ca99d6642a022943d6491c103372d9f5da5c2a8c",
+      "size": 8165064
+    },
+    {
+      "exe_sha256": "a7bd500b2a807519b19cb014ce48faa7158ee2881251d236c9e8db5bd844ced9",
+      "game_dir": "Zuma Deluxe",
+      "game_exe": "Zuma.exe",
+      "installer": "ZumaSetup_2_2.exe",
+      "md5": "6616fae7255e61e32511e1c86752f3ba",
+      "offset": 13099501056,
+      "sha256": "c40791d6cb411a53b028aa313d46bbce9b5922f055d83600e9dc2906d7b31469",
+      "size": 13239328
+    },
+    {
+      "exe_sha256": "d4186b80dcf9d04feca537ed4504ccead125c0fc7fd5759b2b2bed9584d3c0d9",
+      "game_dir": "Zuma Deluxe",
+      "game_exe": "Zuma.exe",
+      "installer": "ZumaSetup.exe",
+      "md5": "5c95ede56d5c04733065413c33b719af",
+      "offset": 13134174720,
+      "sha256": "07ba83429431862b671ff13dc51203d25fdf24f7c7c578a469d48e71e7accb8a",
+      "size": 12903464
+    },
+    {
+      "exe_sha256": "20a9c62a2e12ca47ea2bc888d86fbd010e879218f9c441ab0e45423a75b117a2",
+      "game_dir": "Zuma's Revenge",
+      "game_exe": "ZumasRevenge.exe",
+      "installer": "ZumasRevengeSetup_1_1.exe",
+      "md5": "e15149aba3fcd1ad1d145c5b8abd1e6d",
+      "offset": 13722061824,
+      "sha256": "447f33489be00580f5cd46ab4a548a6ec215d544bf9335e6037ca5b2113acefc",
+      "size": 103827296
+    },
+    {
+      "exe_sha256": "7daa152cbf97e0f9421a5a1f7bd7ee48c7322b8a87c0bf75319c43fad8c5ac72",
+      "game_dir": "Zuma's Revenge",
+      "game_exe": "ZumasRevenge.exe",
+      "installer": "ZumasRevengeSetup_1_2.exe",
+      "md5": "02f8748cbeb5128161760d23911bb7c1",
+      "offset": 13825889792,
+      "sha256": "9b706d7e0975e234bef77cff9350232973f48ebf7238f0026e4f777989dee18f",
+      "size": 103828640
+    },
+    {
+      "exe_sha256": "a892806c3b7b809939d0acb7ed389e6a2c7dc3d857947c979f17e491b0ffe667",
+      "game_dir": "Zuma's Revenge",
+      "game_exe": "ZumasRevenge.exe",
+      "installer": "ZumasRevengeSetup_1_3.exe",
+      "md5": "d83e59ec9df7414733da7c5a2e5bd152",
+      "offset": 13929719296,
+      "sha256": "64df53f38da47819fd0c446e8ef727b0c74417058a752e259da101312857ffcd",
+      "size": 103824824
+    },
+    {
+      "exe_sha256": "666c71777c51a2e6445874e1563143e1b85092f7f1f26c1b7654ec30c306121e",
+      "game_dir": "Zuma's Revenge",
+      "game_exe": "ZumasRevenge.exe",
+      "installer": "ZumasRevengeSetup-de.exe",
+      "md5": "7b4642b36b251a73dcdb5f0c1a7b964d",
+      "offset": 14033544704,
+      "sha256": "ee1a508faa73f8c4e60fdd07bfe76c609a979175ca5e0873958a379502b70f37",
+      "size": 107401592
+    },
+    {
+      "exe_sha256": "ccf010861a93ec9a44bb1e03795124b40e24f9f179aa4e778c58079d8d092d57",
+      "game_dir": "Zuma's Revenge",
+      "game_exe": "ZumasRevenge.exe",
+      "installer": "ZumasRevengeSetup-en.exe",
+      "md5": "24cdda6ffe45c85a343524e36b676500",
+      "offset": 14140946944,
+      "sha256": "32f11320fedc929c3f080d01971f1731f601fbf9650d6a75a41854ad85094fbe",
+      "size": 103823584
+    },
+    {
+      "exe_sha256": "e106292df809d670d5ac415c4e1b4a79a058fac3ca62679f462de64b5cbba07b",
+      "game_dir": "Zuma's Revenge",
+      "game_exe": "ZumasRevenge.exe",
+      "installer": "ZumasRevengeSetup-es.exe",
+      "md5": "40936394b71bddafd5e2f745c4d991ef",
+      "offset": 14244771328,
+      "sha256": "e9f85019babd38c8d286f74afd37bd23d1939019b029e83e07a725f132aac791",
+      "size": 106881328
+    },
+    {
+      "exe_sha256": "5f46f4b1c358ef76e078ac0a1801183f577fd0ee050be0eefcce5befc85b6601",
+      "game_dir": "Zuma's Revenge",
+      "game_exe": "ZumasRevenge.exe",
+      "installer": "ZumasRevengeSetup.exe",
+      "md5": "8acfdd13bf4bf9acbed8467d967b17bb",
+      "offset": 14351653376,
+      "sha256": "8f6c857d629ec46aa53c60da3522056a7df9b7533c82fae4c8993a6bcfafb4ad",
+      "size": 109224480
+    },
+    {
+      "exe_sha256": "be09d648da60624d51d1180853f1d581b13e2b3532a1e4580eba71c6beb8cba2",
+      "game_dir": "Zuma's Revenge",
+      "game_exe": "ZumasRevenge.exe",
+      "installer": "ZumasRevengeSetup-fr.exe",
+      "md5": "f57fde601ec00d7a175f6383e2db216a",
+      "offset": 14460878848,
+      "sha256": "1c010fad07924906dea2368d228cb86d1be6624a9613f19d8146764fcf022575",
+      "size": 107016512
+    },
+    {
+      "exe_sha256": "131964770d9400148cd6c93a3d970931b525bff24151c0669d5c198fa43bb73b",
+      "game_dir": "Zuma's Revenge",
+      "game_exe": "ZumasRevenge.exe",
+      "installer": "ZumasRevengeSetup-it.exe",
+      "md5": "349f1fb64b5783866173ef5f65b85438",
+      "offset": 14567896064,
+      "sha256": "1dac16a2563d7326d477c6494c1804642df09fe2f617c7ead98ae93b00f676b2",
+      "size": 106901944
+    }
+  ],
+  "item": "PopCap-Games",
+  "tar": "PopCap.tar",
+  "tar_size": 14674800640
+}

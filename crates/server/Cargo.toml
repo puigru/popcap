@@ -1,0 +1,12 @@
+[package]
+name = "popcap-server"
+description = "Static host for the web app plus a Range-forwarding archive.org proxy"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+tower-http = { version = "0.6", features = ["fs", "set-header", "compression-gzip", "trace"] }
+http = "1"

@@ -1,0 +1,11 @@
+[package]
+name = "popcap-installer"
+description = "Parse PopCap installers and decode the two-stage DRM container"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+lzxd = "0.2"
+aes = "0.8"
+sha2 = "0.10"
+thiserror = "2"
