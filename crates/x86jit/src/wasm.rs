@@ -1,0 +1,940 @@
+//! Tier-1 backend: IR -> WebAssembly module (one exported function "f").
+
+use std::collections::{BTreeMap, HashMap};
+
+use wasm_encoder::{
+    BlockType, CodeSection, EntityType, ExportKind, ExportSection, Function as WFunc, FunctionSection, ImportSection,
+    Instruction as I, MemArg, MemoryType, Module, RefType, TableType, TypeSection, ValType,
+};
+
+use crate::abi::{self, imports, Flag, ALL_FLAGS};
+use crate::ir::*;
+use crate::opt::{self, flag_bit, reg_bit, Live};
+use crate::Options;
+
+const TY_FN: u32 = 0; // (cpu) -> next eip
+const TY_LOOKUP: u32 = 1; // (addr) -> table index
+const TY_HELPER: u32 = 2; // (cpu, id, a, b) -> i32
+const TY_YIELD: u32 = 3; // (cpu) -> ()
+
+const F_LOOKUP: u32 = 0;
+const F_HELPER: u32 = 1;
+const F_YIELD: u32 = 2;
+const F_SELF: u32 = 3;
+
+/// Emit the imports/types shared by every generated module.
+pub fn module_prelude(m: &mut Module, types: &mut TypeSection) -> ImportSection {
+    types.ty().function([ValType::I32], [ValType::I32]);
+    types.ty().function([ValType::I32], [ValType::I32]);
+    types.ty().function([ValType::I32; 4], [ValType::I32]);
+    types.ty().function([ValType::I32], []);
+    let _ = m;
+    let mut imp = ImportSection::new();
+    imp.import("rt", imports::LOOKUP, EntityType::Function(TY_LOOKUP));
+    imp.import("rt", imports::HELPER, EntityType::Function(TY_HELPER));
+    imp.import("rt", imports::YIELD, EntityType::Function(TY_YIELD));
+    imp.import(
+        "rt",
+        imports::MEMORY,
+        EntityType::Memory(MemoryType { minimum: 1, maximum: None, memory64: false, shared: false, page_size_log2: None }),
+    );
+    imp.import(
+        "rt",
+        imports::TABLE,
+        EntityType::Table(TableType { element_type: RefType::FUNCREF, minimum: 1, maximum: None, table64: false, shared: false }),
+    );
+    imp
+}
+
+pub fn emit_module(f: &Function, opts: &Options) -> Vec<u8> {
+    let mut m = Module::new();
+    let mut types = TypeSection::new();
+    let imp = module_prelude(&mut m, &mut types);
+    let mut funcs = FunctionSection::new();
+    funcs.function(TY_FN);
+    let mut exports = ExportSection::new();
+    exports.export("f", ExportKind::Func, F_SELF);
+    let mut code = CodeSection::new();
+    code.function(&Emitter::new(f, opts).emit());
+    m.section(&types);
+    m.section(&imp);
+    m.section(&funcs);
+    m.section(&exports);
+    m.section(&code);
+    m.finish()
+}
+
+fn mem(offset: u64, align: u32) -> MemArg {
+    MemArg { offset, align, memory_index: 0 }
+}
+
+struct Emitter<'a> {
+    f: &'a Function,
+    opts: &'a Options,
+    out: Vec<I<'static>>,
+    local_of: HashMap<V, u32>,
+    consts: HashMap<V, u32>,
+    index: BTreeMap<u32, u32>,
+    n: u32,
+    reg_local: u32,
+    flag_local: u32,
+    pc: u32,
+    tmp: u32,
+    tmp64: u32,
+    modified: Live,
+    live_in: BTreeMap<u32, Live>,
+    /// labels opened inside the current block's code
+    extra: u32,
+    cur: u32,
+    locals: Vec<(u32, ValType)>,
+}
+
+const CPU: u32 = 0;
+
+impl<'a> Emitter<'a> {
+    fn new(f: &'a Function, opts: &'a Options) -> Self {
+        let (live_in, _) = opt::liveness(f);
+        let mut modified: Live = 0;
+        let mut consts = HashMap::new();
+        for b in f.blocks.values() {
+            for i in &b.insts {
+                modified |= opt::implicit(i).1;
+                if let Inst::I32(v, c) = i {
+                    consts.insert(*v, *c);
+                }
+            }
+        }
+        let index: BTreeMap<u32, u32> = f.blocks.keys().enumerate().map(|(i, &a)| (a, i as u32)).collect();
+        // locals: 8 regs, 7 flags, pc, 6 i32 temps, 2 i64 temps, then IR values
+        let reg_local = 1;
+        let flag_local = reg_local + 8;
+        let pc = flag_local + 7;
+        let tmp = pc + 1;
+        let tmp64 = tmp + 6;
+        let mut locals: Vec<(u32, ValType)> = vec![(8 + 7 + 1 + 6, ValType::I32), (2, ValType::I64)];
+        let mut next = tmp64 + 2;
+        let mut local_of = HashMap::new();
+        for b in f.blocks.values() {
+            for i in &b.insts {
+                if let Some(d) = i.def() {
+                    let vt = match f.ty(d) {
+                        Ty::I32 => ValType::I32,
+                        Ty::I64 => ValType::I64,
+                        Ty::F64 => ValType::F64,
+                    };
+                    match locals.last_mut() {
+                        Some((c, t)) if *t == vt => *c += 1,
+                        _ => locals.push((1, vt)),
+                    }
+                    local_of.insert(d, next);
+                    next += 1;
+                }
+            }
+        }
+        Emitter {
+            f,
+            opts,
+            out: Vec::new(),
+            local_of,
+            consts,
+            n: index.len() as u32,
+            index,
+            reg_local,
+            flag_local,
+            pc,
+            tmp,
+            tmp64,
+            modified,
+            live_in,
+            extra: 0,
+            cur: 0,
+            locals,
+        }
+    }
+
+    fn e(&mut self, i: I<'static>) {
+        self.out.push(i);
+    }
+    fn get(&mut self, v: V) {
+        let l = self.local_of[&v];
+        self.e(I::LocalGet(l));
+    }
+    fn set(&mut self, v: V) {
+        let l = self.local_of[&v];
+        self.e(I::LocalSet(l));
+    }
+    fn reg(&self, r: u8) -> u32 {
+        self.reg_local + r as u32
+    }
+    fn flag(&self, f: Flag) -> u32 {
+        self.flag_local + f as u32
+    }
+
+    fn load_state(&mut self, mask: Live) {
+        for r in 0..8u8 {
+            if mask & reg_bit(r) != 0 {
+                self.e(I::LocalGet(CPU));
+                self.e(I::I32Load(mem(abi::reg_offset(r) as u64, 2)));
+                self.e(I::LocalSet(self.reg(r)));
+            }
+        }
+        for f in ALL_FLAGS {
+            if mask & flag_bit(f) != 0 {
+                self.e(I::LocalGet(CPU));
+                self.e(I::I32Load(mem(f.offset() as u64, 2)));
+                self.e(I::LocalSet(self.flag(f)));
+            }
+        }
+    }
+    fn store_state(&mut self, mask: Live) {
+        for r in 0..8u8 {
+            if mask & reg_bit(r) != 0 {
+                self.e(I::LocalGet(CPU));
+                self.e(I::LocalGet(self.reg(r)));
+                self.e(I::I32Store(mem(abi::reg_offset(r) as u64, 2)));
+            }
+        }
+        for f in ALL_FLAGS {
+            if mask & flag_bit(f) != 0 {
+                self.e(I::LocalGet(CPU));
+                self.e(I::LocalGet(self.flag(f)));
+                self.e(I::I32Store(mem(f.offset() as u64, 2)));
+            }
+        }
+    }
+    fn store_regs(&mut self) {
+        let m = self.modified & opt::ALL_REGS;
+        self.store_state(m);
+    }
+    fn store_all(&mut self) {
+        let m = self.modified;
+        self.store_state(m | (self.live_in[&self.f.entry] & opt::ALL_FLAGS_MASK));
+    }
+
+    /// Jump to the block at guest address "a" (or leave the unit if it is not ours).
+    fn goto(&mut self, a: u32) {
+        match self.index.get(&a).copied() {
+            Some(j) => {
+                self.e(I::I32Const(j as i32));
+                self.e(I::LocalSet(self.pc));
+                let depth = self.n - 1 - self.cur + self.extra;
+                self.e(I::Br(depth));
+            }
+            None => self.exit_to_const(a),
+        }
+    }
+    fn exit_to_const(&mut self, a: u32) {
+        self.store_all();
+        self.e(I::LocalGet(CPU));
+        self.e(I::I32Const(a as i32));
+        self.e(I::Call(F_LOOKUP));
+        self.e(I::ReturnCallIndirect { type_index: TY_FN, table_index: 0 });
+    }
+
+    fn guest_mem(&mut self, addr: V, off: u32) -> MemArg {
+        // constant addresses fold into the offset
+        let base = self.opts.guest_base as u64 + off as u64;
+        if let Some(&c) = self.consts.get(&addr) {
+            self.e(I::I32Const(0));
+            return mem(base + c as u64, 0);
+        }
+        self.get(addr);
+        mem(base, 0)
+    }
+    fn addr(&mut self, space: Space, addr: V, off: u32) -> MemArg {
+        match space {
+            Space::Guest => self.guest_mem(addr, off),
+            Space::Cpu => {
+                self.e(I::LocalGet(CPU));
+                match self.consts.get(&addr) {
+                    Some(&c) => mem(off as u64 + c as u64, 0),
+                    None => {
+                        self.get(addr);
+                        self.e(I::I32Add);
+                        mem(off as u64, 0)
+                    }
+                }
+            }
+        }
+    }
+
+    fn emit(mut self) -> WFunc {
+        let entry_live = self.live_in[&self.f.entry];
+        self.load_state(entry_live);
+        let entry_idx = self.index[&self.f.entry];
+        self.e(I::I32Const(entry_idx as i32));
+        self.e(I::LocalSet(self.pc));
+        self.e(I::Loop(BlockType::Empty));
+        for _ in 0..self.n {
+            self.e(I::Block(BlockType::Empty));
+        }
+        self.e(I::LocalGet(self.pc));
+        let targets: Vec<u32> = (0..self.n).collect();
+        self.e(I::BrTable(targets.into(), 0));
+        let blocks: Vec<&Block> = self.f.blocks.values().collect();
+        for (k, b) in blocks.into_iter().enumerate() {
+            self.e(I::End);
+            self.cur = k as u32;
+            self.extra = 0;
+            for inst in &b.insts {
+                self.inst(inst);
+            }
+            if b.back_edge {
+                self.budget(b.guest_insns);
+            }
+            self.term(&b.term);
+        }
+        self.e(I::End); // loop
+        self.e(I::Unreachable);
+        self.e(I::End); // function
+        let mut func = WFunc::new(self.locals.clone());
+        for i in &self.out {
+            func.instruction(i);
+        }
+        func
+    }
+
+    fn budget(&mut self, n: u32) {
+        // cpu.budget -= n; if (budget < 0) yield_(cpu)
+        self.e(I::LocalGet(CPU));
+        self.e(I::LocalGet(CPU));
+        self.e(I::I32Load(mem(abi::CPU_BUDGET as u64, 2)));
+        self.e(I::I32Const(n as i32));
+        self.e(I::I32Sub);
+        self.e(I::LocalTee(self.tmp));
+        self.e(I::I32Store(mem(abi::CPU_BUDGET as u64, 2)));
+        self.e(I::LocalGet(self.tmp));
+        self.e(I::I32Const(0));
+        self.e(I::I32LtS);
+        self.e(I::If(BlockType::Empty));
+        self.e(I::LocalGet(CPU));
+        self.e(I::Call(F_YIELD));
+        self.e(I::End);
+    }
+
+    fn term(&mut self, t: &Term) {
+        match t {
+            Term::Jump(a) => {
+                let next_idx = self.cur + 1;
+                if self.index.get(a) == Some(&next_idx) {
+                    // fall through into the next block's code
+                    self.e(I::I32Const(next_idx as i32));
+                    self.e(I::LocalSet(self.pc));
+                } else {
+                    self.goto(*a);
+                }
+            }
+            Term::Branch(c, a, b) => {
+                self.get(*c);
+                self.e(I::If(BlockType::Empty));
+                self.extra += 1;
+                self.goto(*a);
+                self.e(I::Else);
+                self.goto(*b);
+                self.extra -= 1;
+                self.e(I::End);
+                self.e(I::Unreachable);
+            }
+            Term::Switch(idx, targets) => {
+                let mut distinct: Vec<u32> = targets.clone();
+                distinct.sort();
+                distinct.dedup();
+                let pos: HashMap<u32, u32> = distinct.iter().enumerate().map(|(i, &a)| (a, i as u32)).collect();
+                let m = distinct.len() as u32;
+                self.e(I::Block(BlockType::Empty)); // default
+                for _ in 0..m {
+                    self.e(I::Block(BlockType::Empty));
+                }
+                self.get(*idx);
+                let table: Vec<u32> = targets.iter().map(|t| pos[t]).collect();
+                self.e(I::BrTable(table.into(), m));
+                for (i, &a) in distinct.iter().enumerate() {
+                    self.e(I::End);
+                    // inside: blocks i+1..m-1 and the default block
+                    self.extra += m - i as u32;
+                    self.goto(a);
+                    self.extra -= m - i as u32;
+                }
+                self.e(I::End); // default: index out of range
+                self.e(I::I32Const(abi::EXIT_UNIMPLEMENTED as i32));
+                self.e(I::Return);
+            }
+            Term::Call { target, ret } => {
+                self.store_regs();
+                self.e(I::LocalGet(CPU));
+                match target {
+                    CallTarget::Direct(a) => self.e(I::I32Const(*a as i32)),
+                    CallTarget::Indirect(v) => self.get(*v),
+                }
+                self.e(I::Call(F_LOOKUP));
+                self.e(I::CallIndirect { type_index: TY_FN, table_index: 0 });
+                self.e(I::LocalSet(self.tmp));
+                let live = self.live_in.get(ret).copied().unwrap_or(opt::ALL) & opt::ALL_REGS;
+                self.load_state(live);
+                self.e(I::LocalGet(self.tmp));
+                self.e(I::I32Const(*ret as i32));
+                self.e(I::I32Ne);
+                self.e(I::If(BlockType::Empty));
+                // the callee did not return to us (longjmp, exception unwinding): propagate
+                self.e(I::LocalGet(self.tmp));
+                self.e(I::Return);
+                self.e(I::End);
+                if self.index.get(ret) == Some(&(self.cur + 1)) {
+                    self.e(I::I32Const((self.cur + 1) as i32));
+                    self.e(I::LocalSet(self.pc));
+                } else {
+                    self.goto(*ret);
+                }
+            }
+            Term::Return(v) => {
+                self.store_regs();
+                self.get(*v);
+                self.e(I::Return);
+            }
+            Term::Exit(a) => self.exit_to_const(*a),
+            Term::JumpInd(v) => {
+                self.store_all();
+                self.e(I::LocalGet(CPU));
+                self.get(*v);
+                self.e(I::Call(F_LOOKUP));
+                self.e(I::ReturnCallIndirect { type_index: TY_FN, table_index: 0 });
+            }
+        }
+    }
+
+    fn inst(&mut self, inst: &Inst) {
+        match inst {
+            Inst::I32(d, c) => {
+                self.e(I::I32Const(*c as i32));
+                self.set(*d);
+            }
+            Inst::I64(d, c) => {
+                self.e(I::I64Const(*c as i64));
+                self.set(*d);
+            }
+            Inst::F64(d, c) => {
+                self.e(I::F64Const((*c).into()));
+                self.set(*d);
+            }
+            Inst::GetReg(d, r) => {
+                self.e(I::LocalGet(self.reg(*r)));
+                self.set(*d);
+            }
+            Inst::SetReg(r, v) => {
+                self.get(*v);
+                self.e(I::LocalSet(self.reg(*r)));
+            }
+            Inst::GetFlag(d, f) => {
+                self.e(I::LocalGet(self.flag(*f)));
+                self.set(*d);
+            }
+            Inst::SetFlag(f, v) => {
+                self.get(*v);
+                self.e(I::LocalSet(self.flag(*f)));
+            }
+            Inst::Bin(d, op, a, b) => {
+                self.get(*a);
+                self.get(*b);
+                self.e(bin32(*op));
+                self.set(*d);
+            }
+            Inst::Bin64(d, op, a, b) => {
+                self.get(*a);
+                self.get(*b);
+                self.e(bin64(*op));
+                self.set(*d);
+            }
+            Inst::Un(d, op, a) => {
+                self.get(*a);
+                self.e(match op {
+                    UnOp::Clz => I::I32Clz,
+                    UnOp::Ctz => I::I32Ctz,
+                    UnOp::Popcnt => I::I32Popcnt,
+                    UnOp::Eqz => I::I32Eqz,
+                    UnOp::Ext8S => I::I32Extend8S,
+                    UnOp::Ext16S => I::I32Extend16S,
+                });
+                self.set(*d);
+            }
+            Inst::Cvt(d, op, a) => {
+                self.get(*a);
+                match op {
+                    CvtOp::ExtendU => self.e(I::I64ExtendI32U),
+                    CvtOp::ExtendS => self.e(I::I64ExtendI32S),
+                    CvtOp::Wrap => self.e(I::I32WrapI64),
+                    CvtOp::F64FromI32S => self.e(I::F64ConvertI32S),
+                    CvtOp::F64FromI64S => self.e(I::F64ConvertI64S),
+                    CvtOp::I64TruncF64S => self.e(I::I64TruncSatF64S),
+                    CvtOp::F64Bits => self.e(I::I64ReinterpretF64),
+                    CvtOp::BitsF64 => self.e(I::F64ReinterpretI64),
+                    CvtOp::RoundF32 => {
+                        self.e(I::F32DemoteF64);
+                        self.e(I::F64PromoteF32);
+                    }
+                }
+                self.set(*d);
+            }
+            Inst::FBin(d, op, a, b) => {
+                self.get(*a);
+                self.get(*b);
+                self.e(match op {
+                    FBinOp::Add => I::F64Add,
+                    FBinOp::Sub => I::F64Sub,
+                    FBinOp::Mul => I::F64Mul,
+                    FBinOp::Div => I::F64Div,
+                    FBinOp::Min => I::F64Min,
+                    FBinOp::Max => I::F64Max,
+                });
+                self.set(*d);
+            }
+            Inst::FUn(d, op, a) => {
+                self.get(*a);
+                self.e(match op {
+                    FUnOp::Neg => I::F64Neg,
+                    FUnOp::Abs => I::F64Abs,
+                    FUnOp::Sqrt => I::F64Sqrt,
+                    FUnOp::Nearest => I::F64Nearest,
+                    FUnOp::Floor => I::F64Floor,
+                    FUnOp::Ceil => I::F64Ceil,
+                    FUnOp::Trunc => I::F64Trunc,
+                });
+                self.set(*d);
+            }
+            Inst::FCmp(d, op, a, b) => {
+                if *op == FCmpOp::Ord {
+                    self.get(*a);
+                    self.get(*a);
+                    self.e(I::F64Eq);
+                    self.get(*b);
+                    self.get(*b);
+                    self.e(I::F64Eq);
+                    self.e(I::I32And);
+                } else {
+                    self.get(*a);
+                    self.get(*b);
+                    self.e(match op {
+                        FCmpOp::Eq => I::F64Eq,
+                        FCmpOp::Lt => I::F64Lt,
+                        FCmpOp::Gt => I::F64Gt,
+                        FCmpOp::Le => I::F64Le,
+                        FCmpOp::Ge => I::F64Ge,
+                        _ => I::F64Ne,
+                    });
+                }
+                self.set(*d);
+            }
+            Inst::Select(d, _, c, a, b) => {
+                self.get(*a);
+                self.get(*b);
+                self.get(*c);
+                self.e(I::Select);
+                self.set(*d);
+            }
+            Inst::Load(d, ty, space, addr, off) => {
+                let ma = self.addr(*space, *addr, *off);
+                match ty {
+                    MemTy::U8 => self.e(I::I32Load8U(ma)),
+                    MemTy::S8 => self.e(I::I32Load8S(ma)),
+                    MemTy::U16 => self.e(I::I32Load16U(ma)),
+                    MemTy::S16 => self.e(I::I32Load16S(ma)),
+                    MemTy::I32 => self.e(I::I32Load(ma)),
+                    MemTy::I64 => self.e(I::I64Load(ma)),
+                    MemTy::F32 => {
+                        self.e(I::F32Load(ma));
+                        self.e(I::F64PromoteF32);
+                    }
+                    MemTy::F64 => self.e(I::F64Load(ma)),
+                }
+                self.set(*d);
+            }
+            Inst::Store(ty, space, addr, off, val) => {
+                let ma = self.addr(*space, *addr, *off);
+                self.get(*val);
+                match ty {
+                    MemTy::U8 | MemTy::S8 => self.e(I::I32Store8(ma)),
+                    MemTy::U16 | MemTy::S16 => self.e(I::I32Store16(ma)),
+                    MemTy::I32 => self.e(I::I32Store(ma)),
+                    MemTy::I64 => self.e(I::I64Store(ma)),
+                    MemTy::F32 => {
+                        self.e(I::F32DemoteF64);
+                        self.e(I::F32Store(ma));
+                    }
+                    MemTy::F64 => self.e(I::F64Store(ma)),
+                }
+            }
+            Inst::Helper(d, id, a, b) => {
+                self.store_state(opt::ALL_REGS);
+                self.e(I::LocalGet(CPU));
+                self.e(I::I32Const(*id));
+                self.get(*a);
+                self.get(*b);
+                self.e(I::Call(F_HELPER));
+                match d {
+                    Some(d) => self.set(*d),
+                    None => self.e(I::Drop),
+                }
+                self.load_state(opt::ALL_REGS);
+            }
+            Inst::Guard(c, id, addr) => {
+                self.get(*c);
+                self.e(I::If(BlockType::Empty));
+                self.store_state(opt::ALL);
+                self.e(I::LocalGet(CPU));
+                self.e(I::I32Const(*id));
+                self.e(I::I32Const(*addr as i32));
+                self.e(I::I32Const(0));
+                self.e(I::Call(F_HELPER));
+                self.e(I::LocalSet(self.tmp));
+                self.e(I::LocalGet(CPU));
+                self.e(I::LocalGet(self.tmp));
+                self.e(I::Call(F_LOOKUP));
+                self.e(I::ReturnCallIndirect { type_index: TY_FN, table_index: 0 });
+                self.e(I::End);
+            }
+            Inst::StrOp { kind, width, rep, fs_src } => self.strop(*kind, *width, *rep, *fs_src),
+        }
+    }
+
+    fn mem_load_w(&mut self, w: u8, ma: MemArg) {
+        self.e(match w {
+            1 => I::I32Load8U(ma),
+            2 => I::I32Load16U(ma),
+            _ => I::I32Load(ma),
+        });
+    }
+    fn mem_store_w(&mut self, w: u8, ma: MemArg) {
+        self.e(match w {
+            1 => I::I32Store8(ma),
+            2 => I::I32Store16(ma),
+            _ => I::I32Store(ma),
+        });
+    }
+
+    /// String instructions.  t0 = delta, t1/t2 = loaded values, t3 = fs base, t4 = byte count.
+    fn strop(&mut self, kind: StrKind, w: u8, rep: Rep, fs_src: bool) {
+        let (esi, edi, ecx, eax) = (self.reg(6), self.reg(7), self.reg(1), self.reg(0));
+        let df = self.flag(Flag::DF);
+        let (delta, va, vb, fsb, cnt) = (self.tmp, self.tmp + 1, self.tmp + 2, self.tmp + 3, self.tmp + 4);
+        let base = self.opts.guest_base as u64;
+        let ma = mem(base, 0);
+        // delta = DF ? -w : w
+        self.e(I::I32Const(-(w as i32)));
+        self.e(I::I32Const(w as i32));
+        self.e(I::LocalGet(df));
+        self.e(I::Select);
+        self.e(I::LocalSet(delta));
+        if fs_src {
+            self.e(I::LocalGet(CPU));
+            self.e(I::I32Load(mem(abi::CPU_FS_BASE as u64, 2)));
+        } else {
+            self.e(I::I32Const(0));
+        }
+        self.e(I::LocalSet(fsb));
+
+        let looped = rep != Rep::None;
+        let cmp = matches!(kind, StrKind::Scas | StrKind::Cmps);
+
+        // Bulk fast paths for rep movs / rep stos going forward.
+        if looped && matches!(kind, StrKind::Movs | StrKind::Stos) && !fs_src {
+            // cnt = ecx * w
+            self.e(I::LocalGet(ecx));
+            self.e(I::I32Const(w.trailing_zeros() as i32));
+            self.e(I::I32Shl);
+            self.e(I::LocalSet(cnt));
+            // condition: DF == 0 and (movs: edi - esi >=u cnt, i.e. no forward overlap) (stos: byte-uniform eax)
+            self.e(I::LocalGet(df));
+            self.e(I::I32Eqz);
+            match kind {
+                StrKind::Movs => {
+                    self.e(I::LocalGet(edi));
+                    self.e(I::LocalGet(esi));
+                    self.e(I::I32Sub);
+                    self.e(I::LocalGet(cnt));
+                    self.e(I::I32GeU);
+                }
+                _ => {
+                    // eax's low w bytes all equal: (eax & mask) == (al * 0x01010101 & mask)
+                    let mk: i64 = match w {
+                        1 => 0xFF,
+                        2 => 0xFFFF,
+                        _ => 0xFFFF_FFFF,
+                    };
+                    self.e(I::LocalGet(eax));
+                    self.e(I::I32Const(mk as i32));
+                    self.e(I::I32And);
+                    self.e(I::LocalGet(eax));
+                    self.e(I::I32Const(0xFF));
+                    self.e(I::I32And);
+                    self.e(I::I32Const(0x0101_0101));
+                    self.e(I::I32Mul);
+                    self.e(I::I32Const(mk as i32));
+                    self.e(I::I32And);
+                    self.e(I::I32Eq);
+                }
+            }
+            self.e(I::I32And);
+            self.e(I::If(BlockType::Empty));
+            self.e(I::LocalGet(edi));
+            self.e(I::I32Const(base as i32));
+            self.e(I::I32Add);
+            match kind {
+                StrKind::Movs => {
+                    self.e(I::LocalGet(esi));
+                    self.e(I::I32Const(base as i32));
+                    self.e(I::I32Add);
+                    self.e(I::LocalGet(cnt));
+                    self.e(I::MemoryCopy { src_mem: 0, dst_mem: 0 });
+                    self.e(I::LocalGet(esi));
+                    self.e(I::LocalGet(cnt));
+                    self.e(I::I32Add);
+                    self.e(I::LocalSet(esi));
+                }
+                _ => {
+                    self.e(I::LocalGet(eax));
+                    self.e(I::LocalGet(cnt));
+                    self.e(I::MemoryFill(0));
+                }
+            }
+            self.e(I::LocalGet(edi));
+            self.e(I::LocalGet(cnt));
+            self.e(I::I32Add);
+            self.e(I::LocalSet(edi));
+            self.e(I::I32Const(0));
+            self.e(I::LocalSet(ecx));
+            self.e(I::End);
+        }
+
+        // generic loop:  block $done  loop $l
+        self.e(I::Block(BlockType::Empty));
+        self.e(I::Loop(BlockType::Empty));
+        if looped {
+            self.e(I::LocalGet(ecx));
+            self.e(I::I32Eqz);
+            self.e(I::BrIf(1));
+        }
+        match kind {
+            StrKind::Movs => {
+                self.e(I::LocalGet(edi));
+                self.e(I::LocalGet(esi));
+                self.e(I::LocalGet(fsb));
+                self.e(I::I32Add);
+                self.mem_load_w(w, ma);
+                self.mem_store_w(w, ma);
+            }
+            StrKind::Stos => {
+                self.e(I::LocalGet(edi));
+                self.e(I::LocalGet(eax));
+                self.mem_store_w(w, ma);
+            }
+            StrKind::Lods => {
+                self.e(I::LocalGet(esi));
+                self.e(I::LocalGet(fsb));
+                self.e(I::I32Add);
+                self.mem_load_w(w, ma);
+                self.e(I::LocalSet(va));
+                // merge into eax
+                match w {
+                    4 => {
+                        self.e(I::LocalGet(va));
+                        self.e(I::LocalSet(eax));
+                    }
+                    _ => {
+                        let keep: i32 = if w == 1 { !0xFF } else { !0xFFFF };
+                        self.e(I::LocalGet(eax));
+                        self.e(I::I32Const(keep));
+                        self.e(I::I32And);
+                        self.e(I::LocalGet(va));
+                        self.e(I::I32Or);
+                        self.e(I::LocalSet(eax));
+                    }
+                }
+            }
+            StrKind::Scas => {
+                let mk: i32 = match w {
+                    1 => 0xFF,
+                    2 => 0xFFFF,
+                    _ => -1,
+                };
+                self.e(I::LocalGet(eax));
+                self.e(I::I32Const(mk));
+                self.e(I::I32And);
+                self.e(I::LocalSet(va));
+                self.e(I::LocalGet(edi));
+                self.mem_load_w(w, ma);
+                self.e(I::LocalSet(vb));
+            }
+            StrKind::Cmps => {
+                self.e(I::LocalGet(esi));
+                self.e(I::LocalGet(fsb));
+                self.e(I::I32Add);
+                self.mem_load_w(w, ma);
+                self.e(I::LocalSet(va));
+                self.e(I::LocalGet(edi));
+                self.mem_load_w(w, ma);
+                self.e(I::LocalSet(vb));
+            }
+        }
+        // advance pointers
+        if matches!(kind, StrKind::Movs | StrKind::Lods | StrKind::Cmps) {
+            self.e(I::LocalGet(esi));
+            self.e(I::LocalGet(delta));
+            self.e(I::I32Add);
+            self.e(I::LocalSet(esi));
+        }
+        if matches!(kind, StrKind::Movs | StrKind::Stos | StrKind::Scas | StrKind::Cmps) {
+            self.e(I::LocalGet(edi));
+            self.e(I::LocalGet(delta));
+            self.e(I::I32Add);
+            self.e(I::LocalSet(edi));
+        }
+        if cmp {
+            self.sub_flags(va, vb, w as u32 * 8);
+        }
+        if looped {
+            self.e(I::LocalGet(ecx));
+            self.e(I::I32Const(1));
+            self.e(I::I32Sub);
+            self.e(I::LocalSet(ecx));
+            if cmp {
+                // repe: continue while ZF; repne: while !ZF
+                self.e(I::LocalGet(ecx));
+                self.e(I::I32Eqz);
+                self.e(I::BrIf(1));
+                self.e(I::LocalGet(self.flag(Flag::ZF)));
+                if rep == Rep::Repne {
+                    self.e(I::I32Eqz);
+                }
+                self.e(I::BrIf(0));
+            } else {
+                self.e(I::Br(0));
+            }
+        }
+        self.e(I::End);
+        self.e(I::End);
+    }
+
+    /// Flags of va - vb at width w (scas/cmps).
+    fn sub_flags(&mut self, va: u32, vb: u32, w: u32) {
+        let res = self.tmp + 5;
+        self.e(I::LocalGet(va));
+        self.e(I::LocalGet(vb));
+        self.e(I::I32Sub);
+        self.e(I::LocalSet(res));
+        let cf = self.flag(Flag::CF);
+        self.e(I::LocalGet(va));
+        self.e(I::LocalGet(vb));
+        self.e(I::I32LtU);
+        self.e(I::LocalSet(cf));
+        let masked = |s: &mut Self| {
+            s.e(I::LocalGet(res));
+            if w < 32 {
+                s.e(I::I32Const(((1u64 << w) - 1) as i32));
+                s.e(I::I32And);
+            }
+        };
+        masked(self);
+        self.e(I::I32Eqz);
+        self.e(I::LocalSet(self.flag(Flag::ZF)));
+        self.e(I::LocalGet(res));
+        self.e(I::I32Const(w as i32 - 1));
+        self.e(I::I32ShrU);
+        self.e(I::I32Const(1));
+        self.e(I::I32And);
+        self.e(I::LocalSet(self.flag(Flag::SF)));
+        // OF = ((a ^ b) & (a ^ res)) >> (w-1)
+        self.e(I::LocalGet(va));
+        self.e(I::LocalGet(vb));
+        self.e(I::I32Xor);
+        self.e(I::LocalGet(va));
+        self.e(I::LocalGet(res));
+        self.e(I::I32Xor);
+        self.e(I::I32And);
+        self.e(I::I32Const(w as i32 - 1));
+        self.e(I::I32ShrU);
+        self.e(I::I32Const(1));
+        self.e(I::I32And);
+        self.e(I::LocalSet(self.flag(Flag::OF)));
+        // AF
+        self.e(I::LocalGet(va));
+        self.e(I::LocalGet(vb));
+        self.e(I::I32Xor);
+        self.e(I::LocalGet(res));
+        self.e(I::I32Xor);
+        self.e(I::I32Const(4));
+        self.e(I::I32ShrU);
+        self.e(I::I32Const(1));
+        self.e(I::I32And);
+        self.e(I::LocalSet(self.flag(Flag::AF)));
+        // PF
+        self.e(I::LocalGet(res));
+        self.e(I::I32Const(0xFF));
+        self.e(I::I32And);
+        self.e(I::I32Popcnt);
+        self.e(I::I32Const(1));
+        self.e(I::I32And);
+        self.e(I::I32Eqz);
+        self.e(I::LocalSet(self.flag(Flag::PF)));
+    }
+}
+
+fn bin32(op: BinOp) -> I<'static> {
+    use BinOp::*;
+    match op {
+        Add => I::I32Add,
+        Sub => I::I32Sub,
+        Mul => I::I32Mul,
+        DivS => I::I32DivS,
+        DivU => I::I32DivU,
+        RemS => I::I32RemS,
+        RemU => I::I32RemU,
+        And => I::I32And,
+        Or => I::I32Or,
+        Xor => I::I32Xor,
+        Shl => I::I32Shl,
+        ShrU => I::I32ShrU,
+        ShrS => I::I32ShrS,
+        Rotl => I::I32Rotl,
+        Rotr => I::I32Rotr,
+        Eq => I::I32Eq,
+        Ne => I::I32Ne,
+        LtS => I::I32LtS,
+        LtU => I::I32LtU,
+        LeS => I::I32LeS,
+        LeU => I::I32LeU,
+        GtS => I::I32GtS,
+        GtU => I::I32GtU,
+        GeS => I::I32GeS,
+        GeU => I::I32GeU,
+    }
+}
+
+fn bin64(op: BinOp) -> I<'static> {
+    use BinOp::*;
+    match op {
+        Add => I::I64Add,
+        Sub => I::I64Sub,
+        Mul => I::I64Mul,
+        DivS => I::I64DivS,
+        DivU => I::I64DivU,
+        RemS => I::I64RemS,
+        RemU => I::I64RemU,
+        And => I::I64And,
+        Or => I::I64Or,
+        Xor => I::I64Xor,
+        Shl => I::I64Shl,
+        ShrU => I::I64ShrU,
+        ShrS => I::I64ShrS,
+        Rotl => I::I64Rotl,
+        Rotr => I::I64Rotr,
+        Eq => I::I64Eq,
+        Ne => I::I64Ne,
+        LtS => I::I64LtS,
+        LtU => I::I64LtU,
+        LeS => I::I64LeS,
+        LeU => I::I64LeU,
+        GtS => I::I64GtS,
+        GtU => I::I64GtU,
+        GeS => I::I64GeS,
+        GeU => I::I64GeU,
+    }
+}

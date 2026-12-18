@@ -1,0 +1,13 @@
+[package]
+name = "difftest"
+description = "Differential testing of x86jit against Unicorn (random instruction sequences)"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+x86jit = { path = "../x86jit" }
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "encoder", "code_asm", "instr_info", "nasm"] }
+unicorn-engine = "2.1"
+wasmtime = { version = "40", default-features = false, features = ["cranelift", "runtime", "std"] }
+anyhow = "1"

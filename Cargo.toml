@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/installer", "crates/cli", "crates/server"]
+members = ["crates/installer", "crates/cli", "crates/server", "crates/x86jit", "crates/difftest"]
 
 [workspace.package]
 edition = "2021"

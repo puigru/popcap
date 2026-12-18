@@ -1,0 +1,101 @@
+//! Layout of the per-thread CPU state block and the runtime interface shared by
+//! generated code and the runtime.  "cpu" points at this block in linear memory.
+
+pub const REG_EAX: u32 = 0x00; // eax ecx edx ebx esp ebp esi edi, 4 bytes each
+pub const CPU_EIP: u32 = 0x20;
+/// Flags are stored one per u32 (0 or 1).
+pub const FLAG_BASE: u32 = 0x24;
+pub const CPU_FS_BASE: u32 = 0x40;
+pub const CPU_GS_BASE: u32 = 0x44;
+/// x87: top-of-stack index (0..7)
+pub const FPU_TOP: u32 = 0x48;
+pub const FPU_CW: u32 = 0x4C;
+/// C0..C3 condition bits kept as a 16-bit status word image (top bits are synthesized on fnstsw).
+pub const FPU_SW: u32 = 0x50;
+pub const FPU_TAG: u32 = 0x54;
+/// Eight physical x87 registers as f64.
+pub const FPU_ST: u32 = 0x60;
+pub const CPU_XMM: u32 = 0xA0;
+pub const CPU_MXCSR: u32 = 0x120;
+/// Countdown decremented on backward branches; when it reaches zero the code calls "yield".
+pub const CPU_BUDGET: u32 = 0x124;
+pub const CPU_STATE_SIZE: u32 = 0x200;
+
+pub fn reg_offset(r: u8) -> u32 {
+    REG_EAX + 4 * r as u32
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Flag {
+    CF = 0,
+    PF = 1,
+    AF = 2,
+    ZF = 3,
+    SF = 4,
+    OF = 5,
+    DF = 6,
+}
+
+pub const ALL_FLAGS: [Flag; 7] = [Flag::CF, Flag::PF, Flag::AF, Flag::ZF, Flag::SF, Flag::OF, Flag::DF];
+
+impl Flag {
+    pub fn offset(self) -> u32 {
+        FLAG_BASE + 4 * self as u32
+    }
+    /// Bit position in EFLAGS.
+    pub fn bit(self) -> u32 {
+        match self {
+            Flag::CF => 0,
+            Flag::PF => 2,
+            Flag::AF => 4,
+            Flag::ZF => 6,
+            Flag::SF => 7,
+            Flag::OF => 11,
+            Flag::DF => 10,
+        }
+    }
+}
+
+/// Imports every generated module receives (module "rt").
+pub mod imports {
+    /// memory: the runtime's linear memory (guest memory lives at guest_base).
+    pub const MEMORY: &str = "memory";
+    /// table: funcref table holding every compiled function.
+    pub const TABLE: &str = "table";
+    /// lookup(addr) -> table index of the compiled function for a guest address (compiles on miss).
+    pub const LOOKUP: &str = "lookup";
+    /// helper(cpu, id, a, b) -> i32: rare operations implemented by the runtime (cpuid, rdtsc, fpu transcendental, ...).
+    pub const HELPER: &str = "helper";
+    /// yield_(cpu): called when the instruction budget runs out; may suspend the thread (JSPI).
+    pub const YIELD: &str = "yield_";
+}
+
+/// Ids for the "helper" import.
+pub mod helper {
+    pub const CPUID: i32 = 1;
+    pub const RDTSC: i32 = 2;
+    pub const FSIN: i32 = 3;
+    pub const FCOS: i32 = 4;
+    pub const FPATAN: i32 = 5;
+    pub const FYL2X: i32 = 6;
+    pub const F2XM1: i32 = 7;
+    pub const FPTAN: i32 = 8;
+    pub const FPREM: i32 = 9;
+    pub const FSCALE: i32 = 10;
+    pub const DIV_ERROR: i32 = 11;
+    pub const UNIMPLEMENTED: i32 = 12;
+    pub const INT: i32 = 13;
+    pub const FXTRACT: i32 = 14;
+    pub const FYL2XP1: i32 = 15;
+    pub const FPREM1: i32 = 16;
+    pub const FSINCOS: i32 = 17;
+    pub const FNSAVE: i32 = 18;
+    pub const FRSTOR: i32 = 19;
+    pub const FNSTENV: i32 = 20;
+    pub const FLDENV: i32 = 21;
+    pub const FBLD: i32 = 22;
+    pub const FBSTP: i32 = 23;
+}
+
+/// Special next-eip values returned by generated code.
+pub const EXIT_UNIMPLEMENTED: u32 = 0xFFFF_FFF0;

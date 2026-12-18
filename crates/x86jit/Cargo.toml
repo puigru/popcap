@@ -1,0 +1,9 @@
+[package]
+name = "x86jit"
+description = "x86 (IA-32) to WebAssembly recompiler: lifter, IR optimizer, wasm and LLVM backends"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "fast_fmt"] }
+wasm-encoder = "0.243"

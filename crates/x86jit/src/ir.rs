@@ -1,0 +1,306 @@
+//! Register-transfer IR.  Values are numbered and assigned exactly once.
+
+use crate::abi::Flag;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct V(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ty {
+    I32,
+    I64,
+    F64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    DivS,
+    DivU,
+    RemS,
+    RemU,
+    And,
+    Or,
+    Xor,
+    Shl,
+    ShrU,
+    ShrS,
+    Rotl,
+    Rotr,
+    Eq,
+    Ne,
+    LtS,
+    LtU,
+    LeS,
+    LeU,
+    GtS,
+    GtU,
+    GeS,
+    GeU,
+}
+
+impl BinOp {
+    pub fn is_compare(self) -> bool {
+        matches!(self, BinOp::Eq | BinOp::Ne | BinOp::LtS | BinOp::LtU | BinOp::LeS | BinOp::LeU | BinOp::GtS | BinOp::GtU | BinOp::GeS | BinOp::GeU)
+    }
+    pub fn may_trap(self) -> bool {
+        matches!(self, BinOp::DivS | BinOp::DivU | BinOp::RemS | BinOp::RemU)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnOp {
+    Clz,
+    Ctz,
+    Popcnt,
+    Eqz,
+    Ext8S,
+    Ext16S,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CvtOp {
+    /// i32 -> i64
+    ExtendU,
+    ExtendS,
+    /// i64 -> i32
+    Wrap,
+    /// i32 -> f64
+    F64FromI32S,
+    /// i64 -> f64
+    F64FromI64S,
+    /// f64 -> i64 (saturating, round toward zero)
+    I64TruncF64S,
+    /// f64 bits <-> i64
+    F64Bits,
+    BitsF64,
+    /// f64 -> f32 -> f64 rounding (for storing/loading floats)
+    RoundF32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FBinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Min,
+    Max,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FUnOp {
+    Neg,
+    Abs,
+    Sqrt,
+    Nearest,
+    Floor,
+    Ceil,
+    Trunc,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FCmpOp {
+    Eq,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    Ne,
+    /// both operands ordered (not NaN)
+    Ord,
+}
+
+/// Width and interpretation of a memory access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemTy {
+    U8,
+    S8,
+    U16,
+    S16,
+    I32,
+    I64,
+    F32,
+    F64,
+}
+
+impl MemTy {
+    pub fn value_ty(self) -> Ty {
+        match self {
+            MemTy::I64 => Ty::I64,
+            MemTy::F32 | MemTy::F64 => Ty::F64,
+            _ => Ty::I32,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Space {
+    /// guest memory: address + guest_base
+    Guest,
+    /// the CPU state block: address + cpu
+    Cpu,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrKind {
+    Movs,
+    Stos,
+    Lods,
+    Scas,
+    Cmps,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rep {
+    None,
+    /// rep / repe / repz
+    Repe,
+    /// repne / repnz
+    Repne,
+}
+
+#[derive(Clone, Debug)]
+pub enum Inst {
+    I32(V, u32),
+    I64(V, u64),
+    F64(V, f64),
+    GetReg(V, u8),
+    SetReg(u8, V),
+    GetFlag(V, Flag),
+    SetFlag(Flag, V),
+    Bin(V, BinOp, V, V),
+    Bin64(V, BinOp, V, V),
+    Un(V, UnOp, V),
+    Cvt(V, CvtOp, V),
+    FBin(V, FBinOp, V, V),
+    FUn(V, FUnOp, V),
+    /// i32 result
+    FCmp(V, FCmpOp, V, V),
+    Select(V, Ty, V, V, V), // dst, ty, cond, if_true, if_false
+    Load(V, MemTy, Space, V, u32),
+    Store(MemTy, Space, V, u32, V), // ty, space, addr, offset, value
+    /// helper(cpu, id, a, b) -> i32
+    Helper(Option<V>, i32, V, V),
+    /// If cond != 0: store state, call helper(cpu, id, addr, 0) and leave the
+    /// function continuing at its result (used for #DE and similar faults).
+    Guard(V, i32, u32),
+    /// x86 string instruction.  Implicitly reads/writes ESI, EDI, ECX, EAX and
+    /// DF; Scas/Cmps also define the arithmetic flags.
+    StrOp { kind: StrKind, width: u8, rep: Rep, fs_src: bool },
+}
+
+impl Inst {
+    pub fn def(&self) -> Option<V> {
+        use Inst::*;
+        match self {
+            I32(d, _) | I64(d, _) | F64(d, _) | GetReg(d, _) | GetFlag(d, _) | Bin(d, ..) | Bin64(d, ..) | Un(d, ..)
+            | Cvt(d, ..) | FBin(d, ..) | FUn(d, ..) | FCmp(d, ..) | Select(d, ..) | Load(d, ..) => Some(*d),
+            Helper(d, ..) => *d,
+            SetReg(..) | SetFlag(..) | Store(..) | Guard(..) | StrOp { .. } => None,
+        }
+    }
+
+    pub fn uses(&self) -> Vec<V> {
+        use Inst::*;
+        match self {
+            I32(..) | I64(..) | F64(..) | GetReg(..) | GetFlag(..) => vec![],
+            SetReg(_, v) | SetFlag(_, v) | Un(_, _, v) | Cvt(_, _, v) | FUn(_, _, v) => vec![*v],
+            Bin(_, _, a, b) | Bin64(_, _, a, b) | FBin(_, _, a, b) | FCmp(_, _, a, b) => vec![*a, *b],
+            Select(_, _, c, a, b) => vec![*c, *a, *b],
+            Load(_, _, _, a, _) => vec![*a],
+            Store(_, _, a, _, v) => vec![*a, *v],
+            Helper(_, _, a, b) => vec![*a, *b],
+            Guard(c, ..) => vec![*c],
+            StrOp { .. } => vec![],
+        }
+    }
+
+    /// Instructions that must stay even if their result is unused.
+    pub fn has_side_effect(&self) -> bool {
+        use Inst::*;
+        match self {
+            SetReg(..) | SetFlag(..) | Store(..) | Helper(..) | Guard(..) | StrOp { .. } => true,
+            // A guest load may fault on real hardware; dropping an unused one is fine.
+            Bin(_, op, ..) | Bin64(_, op, ..) => op.may_trap(),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum CallTarget {
+    Direct(u32),
+    Indirect(V),
+}
+
+#[derive(Clone, Debug)]
+pub enum Term {
+    Jump(u32),
+    Branch(V, u32, u32),
+    /// Call another guest function; "ret" is the block after the call (also the pushed return address).
+    Call { target: CallTarget, ret: u32 },
+    /// Leave the function, continuing at the value (the popped return address for "ret").
+    Return(V),
+    /// Indirect jump: dispatched inside the function when it hits a known block, else tail-called.
+    JumpInd(V),
+    /// Jump table recovered from "jmp [table + reg*4]": index -> block address.
+    Switch(V, Vec<u32>),
+    /// Tail jump to code outside this translation unit.
+    Exit(u32),
+}
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub addr: u32,
+    pub insts: Vec<Inst>,
+    pub term: Term,
+    /// Number of guest instructions (for budgets and statistics).
+    pub guest_insns: u32,
+    /// The block ends with a backward edge (loop): charge the yield budget.
+    pub back_edge: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Function {
+    pub entry: u32,
+    pub blocks: BTreeMap<u32, Block>,
+    pub next_value: u32,
+    pub types: Vec<Ty>,
+}
+
+impl Function {
+    pub fn ty(&self, v: V) -> Ty {
+        self.types[v.0 as usize]
+    }
+
+    pub fn successors(term: &Term) -> Vec<u32> {
+        match term {
+            Term::Jump(a) => vec![*a],
+            Term::Branch(_, a, b) => vec![*a, *b],
+            Term::Call { ret, .. } => vec![*ret],
+            Term::Switch(_, t) => t.clone(),
+            Term::Return(_) | Term::JumpInd(_) | Term::Exit(_) => vec![],
+        }
+    }
+
+    pub fn term_uses(term: &Term) -> Vec<V> {
+        match term {
+            Term::Branch(c, ..) => vec![*c],
+            Term::Call { target: CallTarget::Indirect(v), .. } => vec![*v],
+            Term::Return(v) | Term::JumpInd(v) | Term::Switch(v, _) => vec![*v],
+            _ => vec![],
+        }
+    }
+
+    pub fn guest_insns(&self) -> u32 {
+        self.blocks.values().map(|b| b.guest_insns).sum()
+    }
+
+    pub fn ir_insts(&self) -> usize {
+        self.blocks.values().map(|b| b.insts.len()).sum()
+    }
+}

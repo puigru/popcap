@@ -1,0 +1,679 @@
+//! Differential tester: random x86 snippets run in Unicorn and as x86jit-generated
+//! wasm (wasmtime); registers, defined flags and memory must match exactly.
+
+use std::collections::HashMap;
+
+use iced_x86::code_asm::*;
+use iced_x86::{Decoder, DecoderOptions, RflagsBits};
+use unicorn_engine::unicorn_const::{Arch, Mode, Prot};
+use unicorn_engine::{RegisterX86, Unicorn};
+use wasmtime::{Config, Engine, Func, Instance, Memory, MemoryType, Module, Ref, RefType, Store, Table, TableType, Val};
+use x86jit::{abi, CodeSource, Options};
+
+const CODE: u32 = 0x10000;
+const DATA: u32 = 0x20000;
+const DATA_SIZE: u32 = 0x400;
+const STACK: u32 = 0x30000;
+const STACK_SIZE: u32 = 0x1000;
+const SENTINEL: u32 = 0xDEAD_0000;
+const GUEST_BASE: u32 = 0x10_0000;
+const CPU_AT: u32 = 0x1000;
+const FLAG_MASK: u32 = 0x8D5; // CF PF AF ZF SF OF
+
+// ---------------------------------------------------------------- random ---
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn u32(&mut self) -> u32 {
+        self.next() as u32
+    }
+    fn below(&mut self, n: u32) -> u32 {
+        (self.next() % n as u64) as u32
+    }
+    fn pick<T: Copy>(&mut self, v: &[T]) -> T {
+        v[self.below(v.len() as u32) as usize]
+    }
+    /// interesting 32-bit values
+    fn val(&mut self) -> u32 {
+        match self.below(6) {
+            0 => self.pick(&[0, 1, 2, 0x7F, 0x80, 0xFF, 0x7FFF, 0x8000, 0xFFFF, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF, 31, 32, 33]),
+            1 => self.below(64),
+            2 => (self.u32() as i32 >> self.below(31)) as u32,
+            _ => self.u32(),
+        }
+    }
+}
+
+const R32: [AsmRegister32; 6] = [eax, ecx, edx, ebx, esi, edi];
+const R16: [AsmRegister16; 6] = [ax, cx, dx, bx, si, di];
+const R8: [AsmRegister8; 8] = [al, cl, dl, bl, ah, ch, dh, bh];
+
+fn m32(r: &mut Rng) -> AsmMemoryOperand {
+    dword_ptr(ebp + r.below(0x100) as i32)
+}
+fn m16(r: &mut Rng) -> AsmMemoryOperand {
+    word_ptr(ebp + r.below(0x100) as i32)
+}
+fn m8(r: &mut Rng) -> AsmMemoryOperand {
+    byte_ptr(ebp + r.below(0x100) as i32)
+}
+
+type Gen = fn(&mut CodeAssembler, &mut Rng) -> Result<(), IcedError>;
+
+macro_rules! alu {
+    ($name:ident, $op:ident) => {
+        fn $name(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+            match r.below(9) {
+                0 => a.$op(r.pick(&R32), r.pick(&R32)),
+                1 => a.$op(r.pick(&R32), r.val() as i32),
+                2 => a.$op(r.pick(&R16), r.pick(&R16)),
+                3 => a.$op(r.pick(&R8), r.pick(&R8)),
+                4 => a.$op(m32(r), r.pick(&R32)),
+                5 => a.$op(r.pick(&R32), m32(r)),
+                6 => a.$op(m8(r), r.val() as i32 & 0x7F),
+                7 => a.$op(r.pick(&R8), r.val() as i32 & 0x7F),
+                _ => a.$op(r.pick(&R16), (r.val() as i32) & 0x7FFF),
+            }
+        }
+    };
+}
+alu!(g_add, add);
+alu!(g_or, or);
+alu!(g_adc, adc);
+alu!(g_sbb, sbb);
+alu!(g_and, and);
+alu!(g_sub, sub);
+alu!(g_xor, xor);
+alu!(g_cmp, cmp);
+
+fn g_test(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    match r.below(4) {
+        0 => a.test(r.pick(&R32), r.pick(&R32)),
+        1 => a.test(r.pick(&R32), r.val() as i32),
+        2 => a.test(r.pick(&R8), r.pick(&R8)),
+        _ => a.test(m32(r), r.pick(&R32)),
+    }
+}
+macro_rules! unary {
+    ($name:ident, $op:ident) => {
+        fn $name(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+            match r.below(4) {
+                0 => a.$op(r.pick(&R32)),
+                1 => a.$op(r.pick(&R16)),
+                2 => a.$op(r.pick(&R8)),
+                _ => a.$op(m32(r)),
+            }
+        }
+    };
+}
+unary!(g_inc, inc);
+unary!(g_dec, dec);
+unary!(g_neg, neg);
+unary!(g_not, not);
+
+macro_rules! shift {
+    ($name:ident, $op:ident) => {
+        fn $name(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+            let n = r.pick(&[0, 1, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33]);
+            match r.below(6) {
+                0 => a.$op(r.pick(&R32), n),
+                1 => a.$op(r.pick(&R32), cl),
+                2 => a.$op(r.pick(&R8), n),
+                3 => a.$op(r.pick(&R16), cl),
+                4 => a.$op(m32(r), n),
+                _ => a.$op(r.pick(&R8), cl),
+            }
+        }
+    };
+}
+shift!(g_shl, shl);
+shift!(g_shr, shr);
+shift!(g_sar, sar);
+shift!(g_rol, rol);
+shift!(g_ror, ror);
+shift!(g_rcl, rcl);
+shift!(g_rcr, rcr);
+
+fn g_shld(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    let n = r.pick(&[0, 1, 4, 16, 31]) as u32;
+    match r.below(4) {
+        0 => a.shld(r.pick(&R32), r.pick(&R32), n),
+        1 => a.shrd(r.pick(&R32), r.pick(&R32), n),
+        2 => a.shld(r.pick(&R32), r.pick(&R32), cl),
+        _ => a.shrd(r.pick(&R32), r.pick(&R32), cl),
+    }
+}
+fn g_mul(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    match r.below(8) {
+        0 => a.imul_2(r.pick(&R32), r.pick(&R32)),
+        1 => a.imul_3(r.pick(&R32), r.pick(&R32), r.val() as i32),
+        2 => a.imul(r.pick(&R32)),
+        3 => a.mul(r.pick(&R32)),
+        4 => a.mul(r.pick(&R8)),
+        5 => a.imul(r.pick(&R16)),
+        6 => a.imul_2(r.pick(&R16), r.pick(&R16)),
+        _ => a.imul_2(r.pick(&R32), m32(r)),
+    }
+}
+fn g_div(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    // keep the quotient in range: small high part, non-zero divisor
+    let d = r.val() | 1;
+    a.mov(ecx, d as i32)?;
+    match r.below(4) {
+        0 => {
+            a.xor(edx, edx)?;
+            a.div(ecx)
+        }
+        1 => {
+            a.cdq()?;
+            a.idiv(ecx)
+        }
+        2 => {
+            a.and(eax, 0xFFFF)?;
+            a.mov(cl, (d | 0x80) as i32 & 0xFF)?;
+            a.div(cl)
+        }
+        _ => {
+            a.mov(edx, 0)?;
+            a.mov(dword_ptr(ebp + 0x40), ecx)?;
+            a.div(dword_ptr(ebp + 0x40))
+        }
+    }
+}
+fn g_move(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    match r.below(14) {
+        0 => a.movzx(r.pick(&R32), r.pick(&R8)),
+        1 => a.movsx(r.pick(&R32), r.pick(&R8)),
+        2 => a.movzx(r.pick(&R32), r.pick(&R16)),
+        3 => a.movsx(r.pick(&R32), m16(r)),
+        4 => a.mov(r.pick(&R8), r.pick(&R8)),
+        5 => a.xchg(r.pick(&R32), r.pick(&R32)),
+        6 => a.bswap(r.pick(&R32)),
+        7 => a.lea(r.pick(&R32), dword_ptr(r.pick(&R32) + r.pick(&R32) * r.pick(&[1, 2, 4, 8]) + r.val() as i32)),
+        8 => a.cdq(),
+        9 => a.cwde(),
+        10 => a.cbw(),
+        11 => a.cwd(),
+        12 => a.mov(m16(r), r.pick(&R16)),
+        _ => a.xchg(m32(r), r.pick(&R32)),
+    }
+}
+fn g_cc(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    // a compare followed by a condition consumer (tests the direct-compare fast path)
+    if r.below(2) == 0 {
+        let x = r.pick(&R32);
+        let y = r.pick(&R32);
+        if r.below(2) == 0 { a.cmp(x, y)?; } else { a.test(x, y)?; }
+    }
+    let k = r.below(16);
+    let d = r.pick(&R8);
+    let (dst, src) = (r.pick(&R32), r.pick(&R32));
+    if r.below(2) == 0 {
+        match k {
+            0 => a.seto(d), 1 => a.setno(d), 2 => a.setb(d), 3 => a.setae(d), 4 => a.sete(d), 5 => a.setne(d),
+            6 => a.setbe(d), 7 => a.seta(d), 8 => a.sets(d), 9 => a.setns(d), 10 => a.setp(d), 11 => a.setnp(d),
+            12 => a.setl(d), 13 => a.setge(d), 14 => a.setle(d), _ => a.setg(d),
+        }
+    } else {
+        match k {
+            0 => a.cmovo(dst, src), 1 => a.cmovno(dst, src), 2 => a.cmovb(dst, src), 3 => a.cmovae(dst, src),
+            4 => a.cmove(dst, src), 5 => a.cmovne(dst, src), 6 => a.cmovbe(dst, src), 7 => a.cmova(dst, src),
+            8 => a.cmovs(dst, src), 9 => a.cmovns(dst, src), 10 => a.cmovp(dst, src), 11 => a.cmovnp(dst, src),
+            12 => a.cmovl(dst, src), 13 => a.cmovge(dst, src), 14 => a.cmovle(dst, src), _ => a.cmovg(dst, src),
+        }
+    }
+}
+fn g_jcc(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    let mut skip = a.create_label();
+    if r.below(2) == 0 {
+        a.cmp(r.pick(&R32), r.pick(&R32))?;
+    }
+    match r.below(16) {
+        0 => a.jo(skip), 1 => a.jno(skip), 2 => a.jb(skip), 3 => a.jae(skip), 4 => a.je(skip), 5 => a.jne(skip),
+        6 => a.jbe(skip), 7 => a.ja(skip), 8 => a.js(skip), 9 => a.jns(skip), 10 => a.jp(skip), 11 => a.jnp(skip),
+        12 => a.jl(skip), 13 => a.jge(skip), 14 => a.jle(skip), _ => a.jg(skip),
+    }?;
+    a.xor(r.pick(&R32), r.val() as i32)?;
+    a.set_label(&mut skip)?;
+    a.nop()
+}
+fn g_loop(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    let mut top = a.create_label();
+    a.mov(ecx, (r.below(5) + 1) as i32)?;
+    a.set_label(&mut top)?;
+    a.add(eax, ebx)?;
+    a.rol(edx, 3)?;
+    if r.below(2) == 0 { a.loop_(top) } else { a.dec(ecx)?; a.jnz(top) }
+}
+fn g_bits(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    match r.below(9) {
+        0 => a.bt(r.pick(&R32), r.pick(&R32)),
+        1 => a.bts(r.pick(&R32), r.below(32)),
+        2 => a.btr(r.pick(&R32), r.pick(&R32)),
+        3 => a.btc(m32(r), r.below(32)),
+        4 => a.bsf(r.pick(&R32), r.pick(&R32)),
+        5 => a.bsr(r.pick(&R32), r.pick(&R32)),
+        6 => {
+            a.and(ecx, 0x3FF)?;
+            a.bts(dword_ptr(ebp + 0x10), ecx)
+        }
+        7 => a.xadd(r.pick(&R32), r.pick(&R32)),
+        _ => a.cmpxchg(m32(r), r.pick(&R32)),
+    }
+}
+fn g_flags(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    match r.below(7) {
+        0 => a.clc(),
+        1 => a.stc(),
+        2 => a.cmc(),
+        3 => { a.lahf()?; a.xor(ah, 0x41)?; a.sahf() }
+        4 => { a.pushfd()?; a.pop(r.pick(&R32)) }
+        // user mode cannot change IF; Unicorn runs at ring 0, so keep IF set
+        5 => { a.push((r.val() | 0x200) as i32)?; a.popfd() }
+        _ => { a.push(r.pick(&R32))?; a.pop(r.pick(&R32)) }
+    }
+}
+fn g_stack(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    match r.below(4) {
+        0 => { a.pushad()?; a.xor(eax, eax)?; a.popad() }
+        1 => { a.push(m32(r))?; a.pop(m32(r)) }
+        2 => { a.push(ebp)?; a.mov(ebp, esp)?; a.sub(esp, 16)?; a.mov(dword_ptr(ebp - 8), r.pick(&R32))?; a.leave() }
+        _ => { a.push(r.val() as i32)?; a.pop(r.pick(&R32)) }
+    }
+}
+fn g_string(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    a.lea(esi, dword_ptr(ebp + r.below(0x40) as i32))?;
+    a.lea(edi, dword_ptr(ebp + 0x80 + r.below(0x40) as i32))?;
+    a.mov(ecx, r.below(9) as i32)?;
+    if r.below(4) == 0 { a.std()?; a.add(esi, 0x60)?; a.add(edi, 0x60)?; }
+    let res = match r.below(12) {
+        0 => a.rep().movsb(),
+        1 => a.rep().movsd(),
+        2 => a.rep().stosb(),
+        3 => a.rep().stosd(),
+        4 => a.lodsb(),
+        5 => a.lodsd(),
+        6 => a.repe().cmpsb(),
+        7 => a.repne().scasb(),
+        8 => a.movsw(),
+        9 => a.repe().cmpsd(),
+        10 => { a.lea(edi, dword_ptr(esi + 2))?; a.rep().movsb() } // overlapping forward copy
+        _ => { a.mov(eax, 0)?; a.rep().stosd() }
+    };
+    res?;
+    a.cld()
+}
+
+// x87: values come from a table of doubles at DATA+0x200
+fn fpu_m64(r: &mut Rng) -> AsmMemoryOperand {
+    qword_ptr(ebp + 0x200 + 8 * r.below(16) as i32)
+}
+fn g_fpu(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    a.fld(fpu_m64(r))?;
+    a.fld(fpu_m64(r))?;
+    match r.below(16) {
+        0 => a.faddp(st1, st0)?,
+        1 => a.fsubp(st1, st0)?,
+        2 => a.fsubrp(st1, st0)?,
+        3 => a.fmulp(st1, st0)?,
+        4 => a.fdivp(st1, st0)?,
+        5 => a.fdivrp(st1, st0)?,
+        6 => { a.fadd(fpu_m64(r))?; a.fxch(st0, st1)?; a.fstp(st0)? }
+        7 => { a.fcompp()?; a.fnstsw(ax)?; a.fld1()? }
+        8 => { a.fucomip(st0, st1)?; a.setb(al)?; a.sete(cl)?; a.setp(dl)? }
+        9 => { a.fxch(st0, st1)?; a.fsub_2(st0, st1)?; a.fstp(st1)? }
+        10 => { a.fabs()?; a.fsqrt()?; a.faddp(st1, st0)? }
+        11 => { a.fchs()?; a.fmul_2(st0, st1)?; a.fstp(st1)? }
+        12 => { a.fistp(dword_ptr(ebp + 0x100))?; a.fild(dword_ptr(ebp + 0x100))? }
+        13 => { a.frndint()?; a.fxch(st0, st1)?; a.fstp(st0)? }
+        14 => { a.fstp(dword_ptr(ebp + 0x108))?; a.fld(dword_ptr(ebp + 0x108))?; a.faddp(st1, st0)? }
+        _ => { a.fcom_2(st0, st1)?; a.fnstsw(ax)?; a.sahf()?; a.fstp(st0)?; a.fldz()? }
+    }
+    a.fstp(qword_ptr(ebp + 0x110))?;
+    a.fstp(qword_ptr(ebp + 0x118))
+}
+
+const GENS: &[(&str, Gen)] = &[
+    ("add", g_add), ("or", g_or), ("adc", g_adc), ("sbb", g_sbb), ("and", g_and), ("sub", g_sub), ("xor", g_xor),
+    ("cmp", g_cmp), ("test", g_test), ("inc", g_inc), ("dec", g_dec), ("neg", g_neg), ("not", g_not),
+    ("shl", g_shl), ("shr", g_shr), ("sar", g_sar), ("rol", g_rol), ("ror", g_ror), ("rcl", g_rcl), ("rcr", g_rcr),
+    ("shld", g_shld), ("mul", g_mul), ("div", g_div), ("move", g_move), ("cc", g_cc), ("jcc", g_jcc),
+    ("loop", g_loop), ("bits", g_bits), ("flags", g_flags), ("stack", g_stack), ("string", g_string), ("fpu", g_fpu),
+];
+
+// ------------------------------------------------------------- execution ---
+#[derive(Clone, Debug, PartialEq)]
+struct State {
+    regs: [u32; 8],
+    flags: u32,
+    data: Vec<u8>,
+    stack: Vec<u8>,
+}
+
+struct Case {
+    code: Vec<u8>,
+    init: State,
+    fpu_table: Vec<u8>,
+}
+
+struct Src<'a>(&'a [u8]);
+impl CodeSource for Src<'_> {
+    fn read(&self, addr: u32, buf: &mut [u8]) -> usize {
+        let off = addr.wrapping_sub(CODE) as usize;
+        if off >= self.0.len() {
+            return 0;
+        }
+        let n = buf.len().min(self.0.len() - off);
+        buf[..n].copy_from_slice(&self.0[off..off + n]);
+        n
+    }
+    fn is_code(&self, addr: u32) -> bool {
+        addr >= CODE && ((addr - CODE) as usize) < self.0.len()
+    }
+}
+
+fn run_unicorn(c: &Case) -> Option<State> {
+    let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).ok()?;
+    uc.mem_map(CODE as u64, 0x1000, Prot::ALL).ok()?;
+    uc.mem_map(DATA as u64, 0x1000, Prot::ALL).ok()?;
+    uc.mem_map(STACK as u64, STACK_SIZE as u64, Prot::ALL).ok()?;
+    uc.mem_write(CODE as u64, &c.code).ok()?;
+    uc.mem_write(DATA as u64, &c.init.data).ok()?;
+    uc.mem_write(DATA as u64 + 0x200, &c.fpu_table).ok()?;
+    uc.mem_write(STACK as u64, &c.init.stack).ok()?;
+    let regs = [RegisterX86::EAX, RegisterX86::ECX, RegisterX86::EDX, RegisterX86::EBX, RegisterX86::ESP, RegisterX86::EBP, RegisterX86::ESI, RegisterX86::EDI];
+    for (r, v) in regs.iter().zip(c.init.regs) {
+        uc.reg_write(*r, v as u64).ok()?;
+    }
+    uc.reg_write(RegisterX86::EFLAGS, (c.init.flags | 0x202) as u64).ok()?;
+    uc.reg_write(RegisterX86::FPCW, 0x27F).ok()?;
+    uc.emu_start(CODE as u64, SENTINEL as u64, 0, 100_000).ok()?;
+    if uc.reg_read(RegisterX86::EIP).ok()? as u32 != SENTINEL {
+        return None;
+    }
+    let mut out = [0u32; 8];
+    for (i, r) in regs.iter().enumerate() {
+        out[i] = uc.reg_read(*r).ok()? as u32;
+    }
+    Some(State {
+        regs: out,
+        flags: uc.reg_read(RegisterX86::EFLAGS).ok()? as u32,
+        data: uc.mem_read_as_vec(DATA as u64, (DATA_SIZE + 0x80) as usize).ok()?,
+        stack: uc.mem_read_as_vec(STACK as u64, STACK_SIZE as usize).ok()?,
+    })
+}
+
+struct Jit {
+    engine: Engine,
+}
+
+impl Jit {
+    fn new() -> Self {
+        let mut cfg = Config::new();
+        cfg.wasm_tail_call(true);
+        Jit { engine: Engine::new(&cfg).unwrap() }
+    }
+    fn run(&self, c: &Case, wasm: &[u8]) -> anyhow::Result<State> {
+        let module = Module::new(&self.engine, wasm)?;
+        let mut store = Store::new(&self.engine, ());
+        let memory = Memory::new(&mut store, MemoryType::new(32, None))?;
+        let table = Table::new(&mut store, TableType::new(RefType::FUNCREF, 4, None), Ref::Func(None))?;
+        let lookup = Func::wrap(&mut store, |addr: i32| -> i32 { if addr as u32 == CODE { 1 } else { 2 } });
+        let helper = Func::wrap(&mut store, |_cpu: i32, id: i32, _a: i32, _b: i32| -> i32 {
+            if id == abi::helper::UNIMPLEMENTED { 0 } else { 0 }
+        });
+        let yield_ = Func::wrap(&mut store, |_cpu: i32| {});
+        let inst = Instance::new(&mut store, &module, &[lookup.into(), helper.into(), yield_.into(), memory.into(), table.into()])?;
+        let f = inst.get_func(&mut store, "f").unwrap();
+        table.set(&mut store, 1, Ref::Func(Some(f)))?;
+        // index 2: "stop" function returning a marker (exits from the snippet)
+        let stop = Func::wrap(&mut store, |_cpu: i32| -> i32 { 0xBAD0_BAD0u32 as i32 });
+        table.set(&mut store, 2, Ref::Func(Some(stop)))?;
+
+        let m = memory.data_mut(&mut store);
+        let g = GUEST_BASE as usize;
+        m[g + DATA as usize..g + DATA as usize + c.init.data.len()].copy_from_slice(&c.init.data);
+        m[g + DATA as usize + 0x200..g + DATA as usize + 0x200 + c.fpu_table.len()].copy_from_slice(&c.fpu_table);
+        m[g + STACK as usize..g + (STACK + STACK_SIZE) as usize].copy_from_slice(&c.init.stack);
+        let cpu = CPU_AT as usize;
+        for (i, v) in c.init.regs.iter().enumerate() {
+            m[cpu + 4 * i..cpu + 4 * i + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        for f in abi::ALL_FLAGS {
+            let bit = (c.init.flags >> f.bit()) & 1;
+            let o = cpu + f.offset() as usize;
+            m[o..o + 4].copy_from_slice(&bit.to_le_bytes());
+        }
+        let put = |m: &mut [u8], off: u32, v: u32| m[cpu + off as usize..cpu + off as usize + 4].copy_from_slice(&v.to_le_bytes());
+        put(m, abi::FPU_CW, 0x27F);
+        put(m, abi::FPU_TOP, 0);
+        put(m, abi::CPU_BUDGET, 1_000_000);
+
+        let mut res = [Val::I32(0)];
+        f.call(&mut store, &[Val::I32(CPU_AT as i32)], &mut res)?;
+        let next = res[0].unwrap_i32() as u32;
+        anyhow::ensure!(next == SENTINEL, "returned 0x{next:08x}");
+        let m = memory.data(&store);
+        let rd = |off: usize| u32::from_le_bytes(m[off..off + 4].try_into().unwrap());
+        let mut regs = [0u32; 8];
+        for (i, r) in regs.iter_mut().enumerate() {
+            *r = rd(cpu + 4 * i);
+        }
+        // the generated code keeps flags in locals; final values are reconstructed by
+        // writing them back is not part of the ABI at "ret", so read them via a probe below
+        let mut flags = 0;
+        for f in abi::ALL_FLAGS {
+            flags |= (rd(cpu + f.offset() as usize) & 1) << f.bit();
+        }
+        Ok(State {
+            regs,
+            flags,
+            data: m[g + DATA as usize..g + (DATA + DATA_SIZE + 0x80) as usize].to_vec(),
+            stack: m[g + STACK as usize..g + (STACK + STACK_SIZE) as usize].to_vec(),
+        })
+    }
+}
+
+/// Flags that are architecturally defined after the snippet, or None if the
+/// snippet consumes an undefined flag (then the result itself is undefined).
+fn defined_flags(code: &[u8]) -> Option<u32> {
+    use iced_x86::{Mnemonic as M, OpKind};
+    let mut d = Decoder::with_ip(32, code, CODE as u64, DecoderOptions::NONE);
+    let mut defined = FLAG_MASK;
+    let mut maybe_skipped = false;
+    for ins in &mut d {
+        let mut undef = ins.rflags_undefined();
+        let mut written = ins.rflags_modified() & !undef;
+        if maybe_skipped {
+            // the instruction after a jcc may not run: it cannot make flags defined
+            written = 0;
+        }
+        maybe_skipped = ins.flow_control() == iced_x86::FlowControl::ConditionalBranch && ins.near_branch32() > ins.next_ip32();
+        if (ins.has_rep_prefix() || ins.has_repe_prefix() || ins.has_repne_prefix())
+            && matches!(ins.mnemonic(), M::Scasb | M::Scasw | M::Scasd | M::Cmpsb | M::Cmpsw | M::Cmpsd)
+        {
+            written = 0; // ECX may be zero: flags kept
+        }
+        let shift = matches!(ins.mnemonic(), M::Shl | M::Sal | M::Shr | M::Sar | M::Rol | M::Ror | M::Rcl | M::Rcr | M::Shld | M::Shrd);
+        if shift {
+            let last = ins.op_count() - 1;
+            let one = ins.op_kind(last) != OpKind::Register && ins.immediate(last) & 31 == 1;
+            if !one {
+                undef |= RflagsBits::OF;
+                written &= !RflagsBits::OF;
+            }
+            if ins.op_kind(last) == OpKind::Register {
+                // run-time count may be zero (flags kept) or not: only flags kept either way stay defined
+                written = 0;
+            }
+        }
+        if matches!(ins.mnemonic(), M::Fcomi | M::Fcomip | M::Fucomi | M::Fucomip) {
+            // SDM: OF/SF/AF cleared; QEMU (Unicorn) leaves them unchanged
+            undef |= RflagsBits::OF | RflagsBits::SF | RflagsBits::AF;
+            written &= !(RflagsBits::OF | RflagsBits::SF | RflagsBits::AF);
+        }
+        let to_x86 = |b: u32| -> u32 {
+            let mut x = 0;
+            if b & RflagsBits::CF != 0 { x |= 1 << 0; }
+            if b & RflagsBits::PF != 0 { x |= 1 << 2; }
+            if b & RflagsBits::AF != 0 { x |= 1 << 4; }
+            if b & RflagsBits::ZF != 0 { x |= 1 << 6; }
+            if b & RflagsBits::SF != 0 { x |= 1 << 7; }
+            if b & RflagsBits::OF != 0 { x |= 1 << 11; }
+            x
+        };
+        let read = ins.rflags_read();
+        if to_x86(read) & !defined & FLAG_MASK != 0 {
+            return None;
+        }
+        defined &= !to_x86(undef);
+        defined |= to_x86(written);
+    }
+    Some(defined & FLAG_MASK)
+}
+
+fn make_case(rng: &mut Rng, gens: &[(&'static str, Gen)], len: usize) -> (Case, Vec<&'static str>) {
+    let mut a = CodeAssembler::new(32).unwrap();
+    let mut names = Vec::new();
+    for _ in 0..len {
+        let (n, g) = gens[rng.below(gens.len() as u32) as usize];
+        names.push(n);
+        g(&mut a, rng).unwrap();
+    }
+    // make the final flags observable in memory: the ABI does not keep flags across "ret"
+    a.pushfd().unwrap();
+    a.pop(dword_ptr(ebp + DATA_SIZE as i32)).unwrap();
+    a.ret().unwrap();
+    let code = a.assemble(CODE as u64).unwrap();
+    let mut regs = [0u32; 8];
+    for r in regs.iter_mut() {
+        *r = rng.val();
+    }
+    regs[4] = STACK + STACK_SIZE - 0x100;
+    regs[5] = DATA;
+    let mut stack = vec![0u8; STACK_SIZE as usize];
+    let top = (regs[4] - STACK) as usize;
+    stack[top..top + 4].copy_from_slice(&SENTINEL.to_le_bytes());
+    let data: Vec<u8> = (0..DATA_SIZE + 0x80).map(|_| rng.u32() as u8).collect();
+    let mut fpu_table = Vec::new();
+    for _ in 0..16 {
+        let v: f64 = match rng.below(6) {
+            0 => rng.pick(&[0.0, -0.0, 1.0, -1.0, 0.5, 2.5, -2.5, 3.5, 1e300, -1e-300]),
+            1 => rng.below(1000) as f64,
+            2 => (rng.u32() as i32) as f64 / 7.0,
+            _ => f64::from_bits(((rng.u32() as u64) << 32 | rng.u32() as u64) & 0x43FF_FFFF_FFFF_FFFF),
+        };
+        // keep clear of the denormal range, where x87 double rounding differs from f64 (documented)
+        let v = if v != 0.0 && v.abs() < 1e-200 { v * 1e250 } else { v };
+        fpu_table.extend_from_slice(&v.to_le_bytes());
+    }
+    let flags = rng.u32() & FLAG_MASK;
+    (Case { code, init: State { regs, flags, data, stack }, fpu_table }, names)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let n: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(2000);
+    let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0x1234_5678);
+    let only: Option<&str> = args.get(3).map(|s| s.as_str());
+    let gens: Vec<(&'static str, Gen)> = GENS.iter().copied().filter(|(name, _)| only.is_none_or(|o| o.split(',').any(|x| x == *name))).collect();
+    let jit = Jit::new();
+    let mut rng = Rng(seed | 1);
+    let (mut pass, mut skip) = (0, 0);
+    let mut fails: HashMap<String, usize> = HashMap::new();
+    let mut shown = 0;
+    for i in 0..n {
+        let len = 1 + rng.below(6) as usize;
+        let (case, names) = make_case(&mut rng, &gens, len);
+        let Some(expect) = run_unicorn(&case) else {
+            skip += 1;
+            continue;
+        };
+        let opts = Options { guest_base: GUEST_BASE, ..Options::default() };
+        let got = match x86jit::compile_wasm(&Src(&case.code), CODE, &opts).map_err(anyhow::Error::msg).and_then(|(w, _)| jit.run(&case, &w)) {
+            Ok(s) => s,
+            Err(e) => {
+                *fails.entry(names.join("+")).or_default() += 1;
+                if shown < 8 {
+                    shown += 1;
+                    println!("case {i} [{}] ERROR {e:#}", names.join(" "));
+                    disasm(&case.code);
+                }
+                continue;
+            }
+        };
+        // compare (flags via the pushfd image stored at DATA+DATA_SIZE)
+        // body without the "pushfd; pop [ebp+disp32]; ret" epilogue (1 + 6 + 1 bytes)
+        let Some(defined) = defined_flags(&case.code[..case.code.len() - 8]) else {
+            skip += 1;
+            continue;
+        };
+        let fl = |s: &State| u32::from_le_bytes(s.data[DATA_SIZE as usize..DATA_SIZE as usize + 4].try_into().unwrap()) & defined;
+        let mut diffs = Vec::new();
+        for r in 0..8 {
+            if expect.regs[r] != got.regs[r] {
+                diffs.push(format!("{}: expected {:08x} got {:08x}", ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"][r], expect.regs[r], got.regs[r]));
+            }
+        }
+        if fl(&expect) != fl(&got) {
+            diffs.push(format!("flags (mask {defined:03x}): expected {:03x} got {:03x}", fl(&expect), fl(&got)));
+        }
+        for (k, (x, y)) in expect.data[..DATA_SIZE as usize].iter().zip(&got.data[..DATA_SIZE as usize]).enumerate() {
+            if x != y {
+                diffs.push(format!("data+{k:#x}: expected {x:02x} got {y:02x}"));
+                break;
+            }
+        }
+        // memory below the final esp holds dead values (e.g. the pushfd image with undefined flags)
+        let sp_lo = (expect.regs[4].min(got.regs[4]).saturating_sub(STACK)) as usize;
+        for (k, (x, y)) in expect.stack[sp_lo..].iter().zip(&got.stack[sp_lo..]).enumerate() {
+            if x != y {
+                diffs.push(format!("stack+{:#x}: expected {x:02x} got {y:02x}", sp_lo + k));
+                break;
+            }
+        }
+        if diffs.is_empty() {
+            pass += 1;
+        } else {
+            *fails.entry(names.join("+")).or_default() += 1;
+            if shown < 12 {
+                shown += 1;
+                println!("case {i} [{}] MISMATCH", names.join(" "));
+                for d in &diffs {
+                    println!("    {d}");
+                }
+                disasm(&case.code);
+            }
+        }
+    }
+    let failed: usize = fails.values().sum();
+    println!("\n{pass} passed, {failed} failed, {skip} skipped (Unicorn fault) out of {n}");
+    let mut by: HashMap<&str, usize> = HashMap::new();
+    for (k, v) in &fails {
+        for part in k.split('+') {
+            *by.entry(part).or_default() += v;
+        }
+    }
+    let mut v: Vec<_> = by.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    if !v.is_empty() {
+        println!("generators involved in failures: {v:?}");
+    }
+    std::process::exit(if failed == 0 { 0 } else { 1 });
+}
+
+fn disasm(code: &[u8]) {
+    use iced_x86::Formatter;
+    let mut f = iced_x86::NasmFormatter::new();
+    let mut d = Decoder::with_ip(32, code, CODE as u64, DecoderOptions::NONE);
+    for ins in &mut d {
+        let mut s = String::new();
+        f.format(&ins, &mut s);
+        println!("      {:05x}  {s}", ins.ip32());
+    }
+}
