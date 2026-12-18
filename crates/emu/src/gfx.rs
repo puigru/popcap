@@ -127,6 +127,15 @@ pub(crate) fn guid_str(g: &[u8; 16]) -> String {
 // ------------------------------------------------------------ IDirectDraw7 --
 
 fn dd7_vtable(e: &mut Emu) -> u32 {
+    let fresh = !e.dd.vtables.contains_key("IDirectDraw7");
+    let v = dd7_vtable_base(e);
+    if fresh {
+        patch_async_methods(e, v, "IDirectDraw7");
+    }
+    v
+}
+
+fn dd7_vtable_base(e: &mut Emu) -> u32 {
     vtable(
         e,
         "IDirectDraw7",
@@ -203,12 +212,14 @@ fn dd7_vtable(e: &mut Emu) -> u32 {
 fn dd_query_interface(e: &mut Emu, a: &Args) -> Ret {
     let g = guid_str(&guid(e, a.get(1)));
     let obj = match g.as_str() {
-        // IDirectDraw, IDirectDraw2, IDirectDraw4: share state, older SetDisplayMode signature for v1/v2
-        "6C14DB80-A733-11CE-A521-0020AF0BE560" | "B3A6F3E0-2B43-11CF-A2DE-00AA00B93356" => {
+        // IDirectDraw (v1): SetDisplayMode(w, h, bpp)
+        "6C14DB80-A733-11CE-A521-0020AF0BE560" => {
             let vt = dd1_vtable(e);
             Some(new_object(e, vt, 16))
         }
-        "9C59509A-39BD-11D1-8C4A-00C04FD930C5" | "15E65EC0-3B9C-11D2-B92F-00609797EA5B" => {
+        // IDirectDraw2/4/7 share the method layout of their common prefix
+        // (SetDisplayMode(w, h, bpp, refresh, flags))
+        "B3A6F3E0-2B43-11CF-A2DE-00AA00B93356" | "9C59509A-39BD-11D1-8C4A-00C04FD930C5" | "15E65EC0-3B9C-11D2-B92F-00609797EA5B" => {
             let vt = dd7_vtable(e);
             Some(new_object(e, vt, 16))
         }
@@ -225,7 +236,7 @@ fn dd_query_interface(e: &mut Emu, a: &Args) -> Ret {
     Ret::V(E_NOINTERFACE)
 }
 
-/// IDirectDraw / IDirectDraw2: same methods, but SetDisplayMode(w, h, bpp).
+/// IDirectDraw (v1): same methods, but SetDisplayMode(w, h, bpp).
 fn dd1_vtable(e: &mut Emu) -> u32 {
     if let Some(&v) = e.dd.vtables.get("IDirectDraw") {
         return v;
@@ -321,10 +332,49 @@ fn dd_get_caps(e: &mut Emu, a: &Args) -> Ret {
 }
 
 fn dd_enum_display_modes(e: &mut Emu, a: &Args) -> Ret {
-    // synchronous variant: report through a queued callback is not needed by SexyApp
     let _ = a;
-    e.log("IDirectDraw7::EnumDisplayModes (no modes enumerated)");
+    e.log("IDirectDraw7::EnumDisplayModes: replaced by the asynchronous version");
     Ret::V(DD_OK)
+}
+
+/// EnumDisplayModes(this, flags, desc filter, context, callback): one
+/// DDSURFACEDESC2 per mode the presenter can show, until the callback
+/// returns DDENUMRET_CANCEL.
+async fn enum_display_modes(a: Args) -> Ret {
+    use crate::api::call_guest;
+    let (ctx, cb) = (a.get(3), a.get(4));
+    for &(w, h) in &[(640u32, 480u32), (800, 600), (1024, 768)] {
+        for bpp in [16u32, 32] {
+            let desc = crate::process::with(|e| {
+                let p = e.alloc(124);
+                e.g.fill(p, 124, 0);
+                e.g.w32(p, 124);
+                e.g.w32(p + 4, 0x1 | 0x2 | 0x4 | 0x8 | 0x1000 | 0x40000);
+                e.g.w32(p + 8, h);
+                e.g.w32(p + 12, w);
+                e.g.w32(p + 16, w * bpp / 8);
+                e.g.w32(p + 24, 60);
+                write_pixel_format(e, p + 72, bpp / 8);
+                p
+            });
+            let r = call_guest(cb, vec![desc, ctx]).await;
+            crate::process::with(|e| e.heap.free(desc));
+            if r == 0 {
+                return Ret::V(DD_OK);
+            }
+        }
+    }
+    Ret::V(DD_OK)
+}
+
+/// Methods that call back into the guest are asynchronous thunks.
+fn patch_async_methods(e: &mut Emu, vt: u32, iface: &str) {
+    let t = e.thunk_custom(
+        "DDRAW.DLL",
+        &format!("{iface}::EnumDisplayModes"),
+        ApiDef { nargs: 5, conv: Conv::Stdcall, func: ApiFn::Async(|a| crate::api::boxed(enum_display_modes(a))) },
+    );
+    e.g.w32(vt + 4 * 8, t);
 }
 
 fn dd_create_clipper(e: &mut Emu, a: &Args) -> Ret {
