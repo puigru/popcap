@@ -64,6 +64,8 @@ pub struct Emu {
     pub current: u32,
     pub peb: u32,
     pub image_base: u32,
+    /// statically imported DLLs whose DllMain runs on the main thread before the exe entry
+    pub dll_init_pending: Vec<u32>,
     pub cmdline: String,
     pub objects: api::Objects,
     pub user: api::user32::User,
@@ -157,6 +159,7 @@ impl Emu {
             current: 0,
             peb: 0,
             image_base: 0,
+            dll_init_pending: Vec::new(),
             cmdline: String::new(),
             objects: api::Objects::default(),
             user: api::user32::User::new(),

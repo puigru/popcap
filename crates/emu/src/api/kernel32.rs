@@ -29,7 +29,10 @@ pub fn now(e: &Emu) -> f64 {
 // ---------------------------------------------------------------- process ---
 
 /// Create PEB/TEB/process parameters and the main thread; returns its tid.
-pub fn setup_process(e: &mut Emu, exe_base: u32, exe_path: &str) -> u32 {
+/// Create the main thread.  DLLs the exe imports (`init_dlls`, dependencies
+/// first) get DllMain(PROCESS_ATTACH) on that thread before the exe entry
+/// runs; packed DLLs (bass.dll) unpack themselves there.
+pub fn setup_process(e: &mut Emu, exe_base: u32, exe_path: &str, init_dlls: Vec<u32>) -> u32 {
     e.image_base = exe_base;
     e.cmdline = format!("\"{exe_path}\"");
     let peb = e.misc_alloc(0x400);
@@ -41,7 +44,17 @@ pub fn setup_process(e: &mut Emu, exe_base: u32, exe_path: &str) -> u32 {
     let m = &e.modules[pe::find_module(e, &exe_path.rsplit('\\').next().unwrap_or(exe_path).to_string()).unwrap_or(0)];
     let entry = m.entry;
     let stack = m.stack_reserve.max(0x10_0000);
-    let tid = create_thread(e, entry, 0, stack, false, true);
+    if init_dlls.is_empty() {
+        return create_thread(e, entry, 0, stack, false, true);
+    }
+    e.dll_init_pending = init_dlls;
+    // start in the init thunk, which returns into the exe entry
+    let init = e.thunk_for("KERNEL32.DLL", "__InitStaticDlls");
+    let tid = create_thread(e, init, 0, stack, false, true);
+    let t = &e.threads[&tid];
+    let sp = t.reg(4) - 4;
+    t.set_reg(4, sp);
+    e.g.w32(sp, entry);
     tid
 }
 
@@ -169,6 +182,11 @@ pub fn register(r: &mut Registry) {
     r.sync(K, "GetProcAddress", 2, |e, a| get_proc_address(e, a.get(0), a.get(1)).into());
     r.asynch(K, "LoadLibraryA", 1, |a| boxed(load_library(a.get(0), false)));
     r.asynch(K, "LoadLibraryW", 1, |a| boxed(load_library(a.get(0), true)));
+    r.asynch(K, "__InitStaticDlls", 0, |_| boxed(async {
+        let dlls = with(|e| std::mem::take(&mut e.dll_init_pending));
+        run_dll_mains(dlls).await;
+        Ret::V(0)
+    }));
     r.sync(K, "FreeLibrary", 1, |_, _| Ret::V(1));
     r.sync(K, "FindResourceA", 3, |e, a| match pe::find_resource(e, if a.get(0) == 0 { e.image_base } else { a.get(0) }, a.get(2), a.get(1)) {
         Some((addr, size)) => {
@@ -1605,14 +1623,19 @@ async fn load_library(name_ptr: u32, wide: bool) -> Ret {
     match step {
         Step::Done(b) => Ret::V(b),
         Step::Init(dlls, base) => {
-            for b in dlls {
-                let entry = with(|e| e.modules.iter().find(|m| m.base == b).map_or(0, |m| m.entry));
-                if entry != 0 {
-                    let ok = call_guest(entry, vec![b, 1, 0]).await;
-                    with(|e| e.log(&format!("DllMain({b:#x}) -> {ok}")));
-                }
-            }
+            run_dll_mains(dlls).await;
             Ret::V(base)
+        }
+    }
+}
+
+/// DllMain(hinst, DLL_PROCESS_ATTACH, 0) for each image, in order.
+async fn run_dll_mains(dlls: Vec<u32>) {
+    for b in dlls {
+        let entry = with(|e| e.modules.iter().find(|m| m.base == b).map_or(0, |m| m.entry));
+        if entry != 0 {
+            let ok = call_guest(entry, vec![b, 1, 0]).await;
+            with(|e| e.log(&format!("DllMain({b:#x}) -> {ok}")));
         }
     }
 }

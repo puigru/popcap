@@ -437,11 +437,8 @@ pub fn rt_start(exe: &str, trace: &str) -> Result<(), JsValue> {
         let key = e.vfs.file_key(&path);
         let data = e.vfs.data(&key).ok_or(format!("{path} not found"))?.clone();
         let loaded = emu::pe::load(e, &data, exe, &path)?;
-        if !loaded.new_dlls.is_empty() {
-            e.log(&format!("note: {} DLL(s) loaded at startup without DllMain", loaded.new_dlls.len()));
-        }
         e.log(&format!("loaded {exe} at {:#x}, {} API thunks", loaded.base, e.thunks.len()));
-        emu::api::kernel32::setup_process(e, loaded.base, &path);
+        emu::api::kernel32::setup_process(e, loaded.base, &path, loaded.new_dlls);
         Ok(())
     });
     res.map_err(|e| JsValue::from_str(&e))?;
