@@ -561,26 +561,7 @@ pub fn register(r: &mut Registry) {
         post(e, h, WM_SIZE, 0, lparam_xy(ww, hh));
         Ret::V(1)
     });
-    r.sync(U, "SetWindowPos", 7, |e, a| {
-        let flags = a.get(6);
-        if let Some(w) = e.user.windows.get_mut(&a.get(0)) {
-            if flags & 2 == 0 {
-                (w.x, w.y) = (a.i(2), a.i(3));
-            }
-            if flags & 1 == 0 {
-                (w.w, w.h) = (a.i(4), a.i(5));
-            }
-            if flags & 0x40 != 0 {
-                w.visible = true;
-            }
-        }
-        // SWP_SHOWWINDOW on the first top-level window activates it (SDL
-        // creates its window hidden and shows it this way)
-        if flags & 0x40 != 0 {
-            activate_if_first(e, a.get(0));
-        }
-        Ret::V(1)
-    });
+    r.asynch(U, "SetWindowPos", 7, |a| boxed(set_window_pos(a)));
     r.sync(U, "GetWindowRect", 2, |e, a| {
         let (x, y, w, h) = window_rect(e, a.get(0));
         write_rect(e, a.get(1), x, y, x + w, y + h);
@@ -965,4 +946,83 @@ pub fn format_printf(e: &Emu, fmt_ptr: u32, mut args: u32, wide: bool) -> String
         }
     }
     out
+}
+
+/// SetWindowPos: the window procedure sees WM_WINDOWPOSCHANGING with a
+/// WINDOWPOS it may edit (SDL keeps its window at the video mode size this
+/// way), then WM_WINDOWPOSCHANGED.
+async fn set_window_pos(a: Args) -> Ret {
+    const SWP_NOSIZE: u32 = 0x1;
+    const SWP_NOMOVE: u32 = 0x2;
+    const SWP_SHOWWINDOW: u32 = 0x40;
+    const SWP_HIDEWINDOW: u32 = 0x80;
+    const SWP_NOSENDCHANGING: u32 = 0x400;
+    let hwnd = a.get(0);
+    // WINDOWPOS { hwnd, hwndInsertAfter, x, y, cx, cy, flags }
+    let wp = with(|e| {
+        if e.trace_api.contains("winpos") {
+            e.log(&format!("SetWindowPos({hwnd:#x}, after {:#x}, {}, {}, {}x{}, flags {:#x})", a.get(1), a.i(2), a.i(3), a.i(4), a.i(5), a.get(6)));
+        }
+        let p = e.alloc(28);
+        for i in 0..7 {
+            e.g.w32(p + 4 * i, a.get(i as usize));
+        }
+        p
+    });
+    let known = with(|e| e.user.windows.contains_key(&hwnd));
+    // a resize is limited to the window's tracking sizes (DefWindowProc asks
+    // for them with WM_GETMINMAXINFO while handling WM_WINDOWPOSCHANGING)
+    if known && a.get(6) & SWP_NOSIZE == 0 {
+        // MINMAXINFO { ptReserved, ptMaxSize, ptMaxPosition, ptMinTrackSize, ptMaxTrackSize }
+        let mmi = with(|e| {
+            let p = e.alloc(40);
+            let (sw, sh) = (SCREEN_W, SCREEN_H);
+            for (i, v) in [0, 0, sw, sh, 0, 0, 0, 0, sw + 16, sh + 16].iter().enumerate() {
+                e.g.w32(p + 4 * i as u32, *v);
+            }
+            p
+        });
+        send_message(hwnd, 0x24, 0, mmi).await; // WM_GETMINMAXINFO
+        with(|e| {
+            let r = |i: u32| e.g.u32(mmi + 4 * i) as i32;
+            let (min_w, min_h, max_w, max_h) = (r(6), r(7), r(8), r(9));
+            let cx = (e.g.u32(wp + 16) as i32).max(min_w).min(max_w.max(min_w));
+            let cy = (e.g.u32(wp + 20) as i32).max(min_h).min(max_h.max(min_h));
+            e.g.w32(wp + 16, cx as u32);
+            e.g.w32(wp + 20, cy as u32);
+            e.heap.free(mmi);
+        });
+    }
+    if known && a.get(6) & SWP_NOSENDCHANGING == 0 {
+        send_message(hwnd, 0x46, 0, wp).await; // WM_WINDOWPOSCHANGING
+    }
+    let flags = with(|e| {
+        let r = |i: u32| e.g.u32(wp + 4 * i);
+        let (x, y, cx, cy, flags) = (r(2) as i32, r(3) as i32, r(4) as i32, r(5) as i32, r(6));
+        if let Some(w) = e.user.windows.get_mut(&hwnd) {
+            if flags & SWP_NOMOVE == 0 {
+                (w.x, w.y) = (x, y);
+            }
+            if flags & SWP_NOSIZE == 0 {
+                (w.w, w.h) = (cx, cy);
+            }
+            if flags & SWP_SHOWWINDOW != 0 {
+                w.visible = true;
+            }
+            if flags & SWP_HIDEWINDOW != 0 {
+                w.visible = false;
+            }
+        }
+        // SWP_SHOWWINDOW on the first top-level window activates it (SDL
+        // creates its window hidden and shows it this way)
+        if flags & SWP_SHOWWINDOW != 0 {
+            activate_if_first(e, hwnd);
+        }
+        flags
+    });
+    if known && flags & SWP_NOSENDCHANGING == 0 {
+        send_message(hwnd, 0x47, 0, wp).await; // WM_WINDOWPOSCHANGED
+    }
+    with(|e| e.heap.free(wp));
+    Ret::V(1)
 }
