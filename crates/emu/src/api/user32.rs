@@ -645,6 +645,7 @@ pub fn register(r: &mut Registry) {
         e.user.capture = a.get(0);
         Ret::V(old)
     });
+    r.sync(U, "GetCapture", 0, |e, _| Ret::V(e.user.capture));
     r.sync(U, "ReleaseCapture", 0, |e, _| {
         e.user.capture = 0;
         Ret::V(1)
