@@ -48,7 +48,18 @@ impl Vfs {
     pub fn resolve(&self, path: &str) -> String {
         let p = path.replace('/', "\\");
         let abs = if p.len() >= 2 && p.as_bytes()[1] == b':' {
-            p
+            if p.len() == 2 || p.as_bytes()[2] != b'\\' {
+                // drive-relative ("C:." from _getdcwd, "C:file"): against the
+                // current directory on that drive, else the drive's root
+                let rest = &p[2..];
+                if self.cwd.get(..1).is_some_and(|d| d.eq_ignore_ascii_case(&p[..1])) {
+                    format!("{}\\{rest}", self.cwd)
+                } else {
+                    format!("{}\\{rest}", &p[..2])
+                }
+            } else {
+                p
+            }
         } else if let Some(rest) = p.strip_prefix('\\') {
             format!("C:\\{rest}")
         } else {
@@ -179,4 +190,20 @@ pub fn wildcard(pat: &str, s: &str) -> bool {
         }
     }
     pat == "*.*" || rec(&p, &t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drive_relative_paths_use_the_current_directory() {
+        let v = Vfs::new("Game");
+        let cwd = v.cwd.clone();
+        assert_eq!(v.resolve("C:."), cwd);
+        assert_eq!(v.resolve("c:images\\a.swf"), format!("{cwd}\\images\\a.swf"));
+        assert_eq!(v.resolve("D:x"), "D:\\x");
+        assert_eq!(v.resolve("C:\\WINDOWS\\..\\a"), "C:\\a");
+        assert_eq!(v.resolve(".\\b"), format!("{cwd}\\b"));
+    }
 }
