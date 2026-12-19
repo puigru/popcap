@@ -151,6 +151,11 @@ for (const step of (opt.clicks ?? '').split(';').filter(Boolean)) {
   }, t * 1000).unref();
 }
 // scripted typing: --keys=t,text;t,text  (WM_CHAR for each character, "\n" = Enter)
+// --moves=t,x,y;...: pointer moves without a click
+for (const step of (opt.moves ?? '').split(';').filter(Boolean)) {
+  const [t, x, y] = step.split(',').map(Number);
+  setTimeout(() => rt.rt_input(0, x, y, 0), t * 1000).unref();
+}
 for (const step of (opt.keys ?? '').split(';').filter(Boolean)) {
   const [t, ...rest] = step.split(',');
   const text = rest.join(',').replace(/\\n/g, String.fromCharCode(13));
