@@ -342,7 +342,7 @@ fn g_simd_int(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
         a.movdqu(xmm0, xm(r))?;
         a.movdqu(xmm1, xm(r))?;
         vec_ops!(a, op, xmm0, xmm1, [paddb, paddw, paddd, paddq, psubb, psubw, psubd, psubq, paddsb, paddsw, paddusb, paddusw, psubsb, psubsw,
-            psubusb, psubusw, pmullw, pmulhw, pmulhuw, pmaddwd, pand, pandn, por, pxor, pcmpeqb, pcmpeqw, pcmpeqd, pcmpgtb, pcmpgtw,
+            psubusb, psubusw, pmullw, pmulhw, pmulhuw, pmuludq, pmaddwd, pand, pandn, por, pxor, pcmpeqb, pcmpeqw, pcmpeqd, pcmpgtb, pcmpgtw,
             pcmpgtd, pavgb, pavgw, pminub, pmaxub, pminsw, pmaxsw, packsswb, packuswb, packssdw, punpcklbw, punpcklwd, punpckldq,
             punpcklqdq, punpckhbw, punpckhwd, punpckhdq, punpckhqdq])?;
         out_x(a, 0)
@@ -350,7 +350,7 @@ fn g_simd_int(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
         a.movq(mm0, qm(r))?;
         a.movq(mm1, qm(r))?;
         vec_ops!(a, op, mm0, mm1, [paddb, paddw, paddd, paddq, psubb, psubw, psubd, psubq, paddsb, paddsw, paddusb, paddusw, psubsb, psubsw,
-            psubusb, psubusw, pmullw, pmulhw, pmulhuw, pmaddwd, pand, pandn, por, pxor, pcmpeqb, pcmpeqw, pcmpeqd, pcmpgtb, pcmpgtw,
+            psubusb, psubusw, pmullw, pmulhw, pmulhuw, pmuludq, pmaddwd, pand, pandn, por, pxor, pcmpeqb, pcmpeqw, pcmpeqd, pcmpgtb, pcmpgtw,
             pcmpgtd, pavgb, pavgw, pminub, pmaxub, pminsw, pmaxsw, packsswb, packuswb, packssdw, punpcklbw, punpcklwd, punpckldq,
             punpckhbw, punpckhwd, punpckhdq])?;
         out_m(a, 0)
@@ -478,8 +478,8 @@ fn g_simd_float(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
         }
     } else {
         match r.below(5) {
-            0 => vec_ops!(a, op, xmm0, xmm1, [addps, subps, mulps, divps, minps, maxps, sqrtps, andps, orps, xorps, andnps, unpcklps, unpckhps])?,
-            1 => vec_ops!(a, op, xmm0, xmm1, [addss, subss, mulss, divss, minss, maxss, sqrtss, movss, cvtss2sd, cvtps2pd, cvttps2dq, cvtdq2ps])?,
+            0 => vec_ops!(a, op, xmm0, xmm1, [addps, subps, mulps, divps, minps, maxps, sqrtps, rcpps, rsqrtps, andps, orps, xorps, andnps, unpcklps, unpckhps])?,
+            1 => vec_ops!(a, op, xmm0, xmm1, [addss, subss, mulss, divss, minss, maxss, sqrtss, rcpss, rsqrtss, movss, cvtss2sd, cvtps2pd, cvttps2dq, cvtdq2ps])?,
             2 => {
                 a.ucomiss(xmm0, xmm1)?;
                 a.setb(cl)?;

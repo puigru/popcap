@@ -401,6 +401,18 @@ pub fn lift(b: &mut Builder, ins: &Instruction) -> Option<()> {
             o.vwrite(b, 0, full, r);
         }
         // ------------------------------------------------------- multiply high
+        M::Pmuludq => {
+            // the low unsigned dword of each qword, multiplied to 64 bits
+            let a = o.vread(b, 0, full);
+            let c = o.vread(b, 1, msize.max(1));
+            let sh = b.c(32);
+            let a = b.vshift(VShiftOp::Shl, I64, a, sh);
+            let a = b.vshift(VShiftOp::ShrU, I64, a, sh);
+            let c = b.vshift(VShiftOp::Shl, I64, c, sh);
+            let c = b.vshift(VShiftOp::ShrU, I64, c, sh);
+            let r = b.vbin(Mul(I64), a, c);
+            o.vwrite(b, 0, full, r);
+        }
         M::Pmulhw | M::Pmulhuw => {
             let a = o.vread(b, 0, full);
             let c = o.vread(b, 1, msize.max(1));
@@ -595,6 +607,29 @@ pub fn lift(b: &mut Builder, ins: &Instruction) -> Option<()> {
                 _ => b.vun(VUnOp::Sqrt(lane), c),
             };
             o.vwrite(b, 0, 16, r);
+        }
+        // reciprocal approximations: computed exactly (within the 1.5 * 2^-12
+        // relative error the hardware guarantees)
+        M::Rcpss | M::Rsqrtss | M::Rcpps | M::Rsqrtps => {
+            let scalar = matches!(m, M::Rcpss | M::Rsqrtss);
+            let c = if scalar {
+                let s = o.fscalar(b, 1, F32);
+                b.vsplat(F32, s)
+            } else {
+                o.vread(b, 1, 16)
+            };
+            let one = b.c(0x3F80_0000);
+            let one = b.vsplat(I32, one);
+            let den = if matches!(m, M::Rsqrtss | M::Rsqrtps) { b.vun(VUnOp::Sqrt(F32), c) } else { c };
+            let r = b.vbin(Div(F32), one, den);
+            if scalar {
+                let Loc::Xmm(d) = loc(ins, 0) else { return None };
+                let a = b.read_xmm(d);
+                let r = merge_low(b, F32, a, r);
+                b.write_xmm(d, r);
+            } else {
+                o.vwrite(b, 0, 16, r);
+            }
         }
         M::Comiss | M::Ucomiss | M::Comisd | M::Ucomisd => {
             let lane = if matches!(m, M::Comiss | M::Ucomiss) { F32 } else { F64 };
