@@ -9,6 +9,7 @@ pub mod gdi32;
 pub mod helper;
 pub mod kernel32;
 pub mod misc;
+pub mod msacm;
 pub mod printf;
 pub mod stdio;
 pub mod user32;
@@ -142,6 +143,7 @@ fn registry() -> &'static Registry {
         advapi32::register(&mut r);
         winmm::register(&mut r);
         misc::register(&mut r);
+        msacm::register(&mut r);
         crt::register(&mut r);
         stdio::register(&mut r);
         compat::register(&mut r);
@@ -217,6 +219,8 @@ pub enum Object {
     RegKey(String),
     /// WINMM mmio file: contents at guest `base`; `owned` when we allocated it
     Mmio { base: u32, size: u32, pos: u32, owned: bool },
+    /// MSACM32 conversion stream
+    Acm(Box<msacm::Stream>),
     Internet,
     Other(&'static str),
 }

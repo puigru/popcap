@@ -7,3 +7,4 @@ edition.workspace = true
 [dependencies]
 x86jit = { path = "../x86jit" }
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "code_asm"] }
+nanomp3 = "0.2.0"
