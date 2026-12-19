@@ -94,6 +94,8 @@ pub struct Timer {
 #[derive(Default)]
 pub struct User {
     pub classes: HashMap<String, WndClass>,
+    /// registered class names (lowercase); atom = 0xC000 + index
+    class_atoms: Vec<String>,
     pub windows: BTreeMap<u32, Window>,
     next_hwnd: u32,
     pub timers: Vec<Timer>,
@@ -116,6 +118,26 @@ impl User {
     }
     pub fn main_window(&self) -> Option<&Window> {
         self.windows.values().find(|w| w.parent == 0 && w.visible).or_else(|| self.windows.values().find(|w| w.parent == 0))
+    }
+
+    /// The atom of a class name, stable across re-registration.
+    pub fn class_atom(&mut self, name: &str) -> u32 {
+        let n = name.to_lowercase();
+        let i = self.class_atoms.iter().position(|c| *c == n).unwrap_or_else(|| {
+            self.class_atoms.push(n);
+            self.class_atoms.len() - 1
+        });
+        0xC000 + i as u32
+    }
+
+    /// The key in "classes" for a class argument: a name, or "#atom".
+    pub fn class_key(&self, name: &str) -> String {
+        if let Some(atom) = name.strip_prefix('#').and_then(|n| n.parse::<u32>().ok()) {
+            if let Some(c) = atom.checked_sub(0xC000).and_then(|i| self.class_atoms.get(i as usize)) {
+                return c.clone();
+            }
+        }
+        name.to_lowercase()
     }
 }
 
@@ -311,7 +333,7 @@ async fn create_window(a: Args, wide: bool) -> Ret {
         let read = |p: u32| if p < 0x10000 { format!("#{p}") } else if wide { e.g.wstr(p) } else { e.g.cstr(p) };
         let class = read(a.get(1));
         let title = if a.get(2) == 0 { String::new() } else { read(a.get(2)) };
-        let Some(cls) = e.user.classes.get(&class.to_lowercase()).cloned() else {
+        let Some(cls) = e.user.classes.get(&e.user.class_key(&class)).cloned() else {
             e.log(&format!("CreateWindowEx: unknown class {class}"));
             set_last_error(e, 1407);
             return (0, 0);
@@ -338,7 +360,7 @@ async fn create_window(a: Args, wide: bool) -> Ret {
             hwnd,
             Window {
                 hwnd,
-                class: class.clone(),
+                class: cls.name.clone(),
                 wndproc: cls.wndproc,
                 style,
                 exstyle: a.get(0),
@@ -398,8 +420,9 @@ pub fn register(r: &mut Registry) {
     r.sync(U, "RegisterClassA", 1, |e, a| {
         let c = read_class(e, a.get(0));
         e.log(&format!("RegisterClass({}) wndproc={:#x}", c.name, c.wndproc));
+        let atom = e.user.class_atom(&c.name);
         e.user.classes.insert(c.name.to_lowercase(), c);
-        Ret::V(0xC000 + e.user.classes.len() as u32)
+        Ret::V(atom)
     });
     r.sync(U, "RegisterClassW", 1, |e, a| {
         let mut c = read_class(e, a.get(0));
@@ -407,13 +430,15 @@ pub fn register(r: &mut Registry) {
         if p >= 0x10000 {
             c.name = e.g.wstr(p);
         }
+        let atom = e.user.class_atom(&c.name);
         e.user.classes.insert(c.name.to_lowercase(), c);
-        Ret::V(0xC000 + e.user.classes.len() as u32)
+        Ret::V(atom)
     });
     r.sync(U, "RegisterClassExA", 1, |e, a| {
         let c = read_class(e, a.get(0) + 4);
+        let atom = e.user.class_atom(&c.name);
         e.user.classes.insert(c.name.to_lowercase(), c);
-        Ret::V(0xC000 + e.user.classes.len() as u32)
+        Ret::V(atom)
     });
     r.asynch(U, "CreateWindowExA", 12, |a| boxed(create_window(a, false)));
     r.asynch(U, "CreateWindowExW", 12, |a| boxed(create_window(a, true)));

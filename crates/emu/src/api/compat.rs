@@ -69,7 +69,7 @@ fn class_arg(e: &Emu, p: u32, wide: bool) -> Option<String> {
 
 fn get_class_info(e: &mut Emu, name_ptr: u32, out: u32, ex: bool) -> Ret {
     let Some(name) = class_arg(e, name_ptr, false) else { return Ret::V(0) };
-    let Some(c) = e.user.classes.get(&name.to_lowercase()).cloned() else {
+    let Some(c) = e.user.classes.get(&e.user.class_key(&name)).cloned() else {
         set_last_error(e, 1411); // ERROR_CLASS_DOES_NOT_EXIST
         return Ret::V(0);
     };
@@ -664,7 +664,8 @@ fn register_batch2(r: &mut Registry) {
     // --------------------------------------------------------------- user32
     r.sync(U, "UnregisterClassA", 2, |e, a| {
         let n = if a.get(0) < 0x10000 { format!("#{}", a.get(0)) } else { e.g.cstr(a.get(0)) };
-        Ret::V(e.user.classes.remove(&n.to_lowercase()).is_some() as u32)
+        let k = e.user.class_key(&n);
+        Ret::V(e.user.classes.remove(&k).is_some() as u32)
     });
     r.sync(U, "MsgWaitForMultipleObjects", 5, |e, a| {
         let hs: Vec<u32> = (0..a.get(0)).map(|i| e.g.u32(a.get(1) + 4 * i)).collect();
