@@ -803,6 +803,7 @@ const GENS: &[(&str, Gen)] = &[
     ("loop", g_loop), ("bits", g_bits), ("flags", g_flags), ("stack", g_stack), ("string", g_string), ("fpu", g_fpu),
     ("fpudeep", g_fpu_deep),
     ("ftol", g_ftol),
+    ("crt64", g_crt64),
 ];
 
 // ------------------------------------------------------------- execution ---
@@ -1351,6 +1352,51 @@ fn disasm(code: &[u8]) {
 /// The C runtime's float-to-integer routines, byte for byte (x86jit lifts
 /// calls to them inline): MSVC 2005+ _ftol2_sse with __sse2_available at
 /// DATA+0x3E0 (set), and the MSVC 6 _ftol.
+/// a call to one of MSVC's 64-bit helpers (_allmul, _alldiv, _allshr, ...):
+/// Unicorn runs the CRT code, the JIT its inline intrinsic
+fn g_crt64(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    use x86jit::cfg::{unhex, LongOp, LONG_HELPERS};
+    let (op, hex) = LONG_HELPERS[r.below(LONG_HELPERS.len() as u32) as usize];
+    let mut f = a.create_label();
+    let mut done = a.create_label();
+    let wide = |r: &mut Rng| -> u64 {
+        let v = match r.below(4) {
+            0 => r.val() as u64,
+            1 => (r.val() as i32) as i64 as u64,
+            2 => r.next() >> r.below(64),
+            _ => r.next(),
+        };
+        if r.below(4) == 0 { v.wrapping_neg() } else { v }
+    };
+    if matches!(op, LongOp::Shl | LongOp::Shr | LongOp::UShr) {
+        let x = wide(r);
+        a.mov(eax, x as u32)?;
+        a.mov(edx, (x >> 32) as u32)?;
+        let c = r.pick(&[0u32, 1, 7, 31, 32, 33, 47, 63, 64, 65, 100, 255]);
+        a.mov(ecx, r.u32() & 0xFFFF_FF00 | c)?;
+    } else {
+        let (x, mut d) = (wide(r), wide(r));
+        if d == 0 {
+            d = 3;
+        }
+        a.push(((d >> 32) as u32) as i32)?;
+        a.push((d as u32) as i32)?;
+        a.push(((x >> 32) as u32) as i32)?;
+        a.push((x as u32) as i32)?;
+    }
+    a.call(f)?;
+    // registers the helper leaves undefined, then flags (undefined after a call)
+    if matches!(op, LongOp::Div | LongOp::UDiv | LongOp::Rem | LongOp::URem) {
+        a.mov(ecx, 0)?;
+    }
+    a.add(ecx, 0)?;
+    a.jmp(done)?;
+    a.set_label(&mut f)?;
+    a.db(&unhex(hex))?;
+    a.set_label(&mut done)?;
+    a.nop()
+}
+
 fn g_ftol(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
     let mut f = a.create_label();
     let mut done = a.create_label();
