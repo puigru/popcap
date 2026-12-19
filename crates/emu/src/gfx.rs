@@ -551,7 +551,8 @@ fn surf_vtable(e: &mut Emu) -> u32 {
             ("GetBltStatus", 2, ok),
             ("GetCaps", 2, |e, a| {
                 let caps = e.dd.surfaces.get(&a.get(0)).map_or(0, |s| s.caps);
-                e.g.fill(a.get(1), 16, 0);
+                // DDSCAPS (interfaces 1-3) is one dword, DDSCAPS2 four: write
+                // only dwCaps (the others stay as the caller initialised them)
                 e.g.w32(a.get(1), caps);
                 Ret::V(DD_OK)
             }),
@@ -1149,6 +1150,7 @@ pub fn register(r: &mut Registry) {
     r.sync("DDRAW.DLL", "DirectDrawEnumerateA", 2, |_, _| Ret::V(DD_OK));
     r.sync("DDRAW.DLL", "DirectDrawEnumerateExA", 3, |_, _| Ret::V(DD_OK));
     crate::sound::register(r);
+    crate::dinput::register(r);
 }
 
 pub fn unused(_: &mut Emu) -> u32 {
