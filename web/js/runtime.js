@@ -32,7 +32,7 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
       if (!data.ok) onLog?.('tier 2: ' + job.addr.toString(16) + ' failed: ' + data.error);
       else {
         counters.compiled++;
-        putTier2(job.key, data.wasm).catch(() => {});
+        if (!data.linkedOnly) putTier2(job.key, data.obj).catch(() => {});
       }
       rt.rt_tier2_done(job.addr, data.ok ? data.wasm : new Uint8Array(0), data.ms);
     };
@@ -46,16 +46,17 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
       queued.push([id, addr, ll, ldExtra]);
       return;
     }
-    // the module's private data/stack address is part of what was compiled
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ll + '\n; ld ' + ldExtra.join(' '))));
+    // the cache holds clang's object for this IR; linking places it at the
+    // module's private data/stack region, which differs between sessions
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ll)));
     const key = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
     const hit = await getTier2(key).catch(() => undefined);
+    jobs.set(id, { addr, key });
     if (hit instanceof Uint8Array && hit.length > 8) {
       counters.cached++;
-      rt.rt_tier2_done(addr, hit, 0);
+      worker.postMessage({ id, addr, obj: hit, args: { clang: toolchain.clang, ld: [...toolchain.ld, ...ldExtra] } });
       return;
     }
-    jobs.set(id, { addr, key });
     worker.postMessage({ id, addr, ll, args: { clang: toolchain.clang, ld: [...toolchain.ld, ...ldExtra] } });
   };
   rt.rt_init(

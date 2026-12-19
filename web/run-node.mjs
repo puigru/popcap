@@ -38,7 +38,7 @@ if (tier2 > 0) {
     if (!data.ok) console.log('tier 2 failed for', job.addr.toString(16), data.error.slice(0, 500));
     else if (opt.tier2log) console.log(((performance.now() - t0) / 1000).toFixed(2).padStart(7), 'tier 2:', job.addr.toString(16), data.wasm.length, 'bytes in', data.ms.toFixed(0), 'ms');
     rt.rt_tier2_done(job.addr, data.ok ? data.wasm : new Uint8Array(0), data.ms);
-    if (data.ok && cacheDir) fs.writeFileSync(path.join(cacheDir, job.key + '.wasm'), data.wasm);
+    if (data.ok && cacheDir && !data.linkedOnly) fs.writeFileSync(path.join(cacheDir, job.key + '.o'), data.obj);
   });
 }
 // frame dumps: every --frames=N presents, plus the last frame at exit
@@ -65,15 +65,15 @@ rt.rt_init(suspenders, {
   tier2: (addr, idx, ll, ldExtra) => {
     if (!worker) return false;
     const id = ++seq;
-    const key = crypto.createHash('sha256').update(ll + '\n; ld ' + ldExtra.join(' ')).digest('hex');
-    if (cacheDir && fs.existsSync(path.join(cacheDir, key + '.wasm'))) {
-      const bytes = fs.readFileSync(path.join(cacheDir, key + '.wasm'));
+    // cache: clang's object for this IR (linking depends on the module region)
+    const key = crypto.createHash('sha256').update(ll).digest('hex');
+    jobs.set(id, { addr, key });
+    if (cacheDir && fs.existsSync(path.join(cacheDir, key + '.o'))) {
       cacheHits++;
-      // install after the current guest call returns (the runtime is busy right now)
-      setTimeout(() => rt.rt_tier2_done(addr, bytes, 0), 0);
+      const obj = new Uint8Array(fs.readFileSync(path.join(cacheDir, key + '.o')));
+      worker.postMessage({ id, addr, obj, args: { clang: toolchain.clang, ld: [...toolchain.ld, ...ldExtra] } });
       return true;
     }
-    jobs.set(id, { addr, key });
     if (opt.dumpll) fs.writeFileSync(path.join(outDir, 'x86_' + addr.toString(16) + '.ll'), ll);
     worker.postMessage({ id, addr, ll, args: { clang: toolchain.clang, ld: [...toolchain.ld, ...ldExtra] } });
     return true;
