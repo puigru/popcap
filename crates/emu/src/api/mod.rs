@@ -449,7 +449,10 @@ pub fn dispatch(cpu: u32, raw_id: u32) -> u32 {
             ApiFn::Async(f) => {
                 let esp = e.cpu_reg(cpu, 4);
                 let args = read_args(e, esp, def.nargs);
-                let fut = f(args);
+                let fut = match e.wraps.get(&id).cloned() {
+                    Some((name, target)) => boxed(wrapped_call(name, target, args)),
+                    None => f(args),
+                };
                 e.thread().pending.push(Pending { id, fut: None, saved: None, slot: 0 });
                 Ok((def, Some(fut)))
             }
@@ -546,4 +549,25 @@ pub fn backtrace(e: &Emu, mut ebp: u32, esp: u32) -> Vec<u32> {
 
 pub fn boxed<F: Future<Output = Ret> + 'static>(f: F) -> ApiFuture {
     Box::pin(f)
+}
+
+/// Debug wrapper (see Emu::wrap_export): log, call the guest function, log the result.
+async fn wrapped_call(name: String, target: u32, a: Args) -> Ret {
+    let args: Vec<u32> = a.v.clone();
+    let ret = with(|e| e.g.u32(a.esp));
+    with(|e| e.log(&format!("-> {name}({args:x?}) from {ret:#x}")));
+    let r = call_guest(target, args).await;
+    with(|e| e.log(&format!("<- {name} = {r:#x}")));
+    if name.contains("J2K_Decode") && r != 0 {
+        let opts = with(|e| e.g.cstr(a.v[3]));
+        with(|e| e.log(&format!("   options {opts:?}")));
+        let (gle, ges) = with(|e| {
+            let m = e.modules.iter().find(|m| m.name.contains("J2K")).cloned();
+            m.map_or((0, 0), |m| (m.exports.get("_J2K_getLastError@0").copied().unwrap_or(0), m.exports.get("_J2K_getErrorStr@4").copied().unwrap_or(0)))
+        });
+        let code = call_guest(gle, vec![]).await;
+        let s = call_guest(ges, vec![code]).await;
+        with(|e| e.log(&format!("   J2K error {code}: {}", e.g.cstr(s))));
+    }
+    Ret::V(r)
 }

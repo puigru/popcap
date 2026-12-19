@@ -79,6 +79,8 @@ pub struct Emu {
     pub trace_api: HashSet<String>,
     /// debug ("watch:ADDR" in the trace list): (address, last value) checked at every API call
     pub watch: Option<(u32, u32)>,
+    /// debug ("wrap:PATTERN"): logging thunks for guest DLL exports, thunk id -> (name, target)
+    pub wraps: HashMap<u32, (String, u32)>,
     pub fatal_unimplemented: bool,
     pub exception_filter: u32,
     pub exit_code: Option<u32>,
@@ -175,6 +177,7 @@ impl Emu {
             stopped: None,
             trace_api: HashSet::new(),
             watch: None,
+            wraps: HashMap::new(),
             fatal_unimplemented: true,
             exception_filter: 0,
             exit_code: None,
@@ -281,6 +284,17 @@ impl Emu {
     }
 
     /// A thunk for a runtime-provided function (COM methods, callbacks).
+    /// Debug: a thunk that logs a call to the stdcall guest function "target"
+    /// (nargs arguments) and its result, then returns that result.
+    pub fn wrap_export(&mut self, name: &str, target: u32, nargs: u32) -> u32 {
+        let def = api::ApiDef { nargs, conv: api::Conv::Stdcall, func: api::ApiFn::Async(|_| api::boxed(async { api::Ret::V(0) })) };
+        let id = self.thunks.len() as u32;
+        self.thunks.push(Thunk { dll: "EMUWRAP".into(), name: name.to_string(), def: Some(def) });
+        self.pending_thunks.push(id);
+        self.wraps.insert(id, (name.to_string(), target));
+        Self::thunk_addr(id)
+    }
+
     /// Address where the next native code piece will be placed.
     fn native_cursor(&self) -> u32 {
         NATIVE_BASE + self.native_used

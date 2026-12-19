@@ -1576,6 +1576,18 @@ fn get_proc_address(e: &mut Emu, h: u32, name_ptr: u32) -> u32 {
         return 0;
     }
     let r = if name_ptr < 0x10000 { m.ordinals.get(&name_ptr).copied() } else { m.exports.get(&name).copied() };
+    if e.trace_api.contains("gpa") {
+        e.log(&format!("GetProcAddress({}, {name}) -> {:#x}", m.name, r.unwrap_or(0)));
+    }
+    // debug: "wrap:PATTERN" logs calls of matching stdcall exports (name@N)
+    if let Some(target) = r {
+        let pat = e.trace_api.iter().find_map(|t| t.strip_prefix("wrap:")).map(str::to_string);
+        if pat.is_some_and(|p| name.contains(p.as_str())) {
+            if let Some(n) = name.rsplit_once('@').and_then(|(_, n)| n.parse::<u32>().ok()) {
+                return e.wrap_export(&name, target, n / 4);
+            }
+        }
+    }
     r.unwrap_or_else(|| {
         set_last_error(e, 127);
         0
