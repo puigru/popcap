@@ -146,6 +146,146 @@ struct Emitter<'a> {
     extra: u32,
     cur: u32,
     locals: Vec<(u32, ValType)>,
+    /// structured control flow (reducible functions), else the dispatch loop
+    structured: Option<Structure>,
+    /// open wasm labels in structured mode, innermost last
+    ctx: Vec<Ctx>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ctx {
+    /// "loop" whose start is the code of this block
+    Loop(usize),
+    /// "block" whose end is followed by the code of this block
+    Follow(usize),
+    /// a label opened by a terminator (if, switch arms)
+    Other,
+}
+
+/// Control-flow facts for structured emission (block indexes as in Emitter::index).
+struct Structure {
+    rpo: Vec<usize>,
+    loop_header: Vec<bool>,
+    merge: Vec<bool>,
+    /// dominator-tree children that are merge nodes, highest reverse postorder first
+    merge_children: Vec<Vec<usize>>,
+}
+
+/// Intra-function successor block indexes of a terminator (with duplicates).
+fn successors(t: &Term, index: &BTreeMap<u32, u32>) -> Vec<usize> {
+    let addrs: Vec<u32> = match t {
+        Term::Jump(a) => vec![*a],
+        Term::Branch(_, a, b) => vec![*a, *b],
+        Term::Switch(_, ts) => ts.clone(),
+        Term::Call { ret, .. } => vec![*ret],
+        _ => Vec::new(),
+    };
+    addrs.iter().filter_map(|a| index.get(a).map(|&i| i as usize)).collect()
+}
+
+/// Reverse postorder, dominators, loops and merge nodes; None if the CFG is
+/// irreducible (a back edge whose target does not dominate its source).
+fn structure(f: &Function, index: &BTreeMap<u32, u32>) -> Option<Structure> {
+    let n = index.len();
+    let blocks: Vec<&Block> = f.blocks.values().collect();
+    let succ: Vec<Vec<usize>> = blocks.iter().map(|b| successors(&b.term, index)).collect();
+    let entry = *index.get(&f.entry)? as usize;
+    // iterative DFS postorder
+    let mut post = Vec::with_capacity(n);
+    let mut seen = vec![false; n];
+    let mut stack = vec![(entry, 0usize)];
+    seen[entry] = true;
+    while let Some(&mut (b, ref mut i)) = stack.last_mut() {
+        if *i < succ[b].len() {
+            let s = succ[b][*i];
+            *i += 1;
+            if !seen[s] {
+                seen[s] = true;
+                stack.push((s, 0));
+            }
+        } else {
+            post.push(b);
+            stack.pop();
+        }
+    }
+    let order: Vec<usize> = post.into_iter().rev().collect();
+    let mut rpo = vec![usize::MAX; n];
+    for (i, &b) in order.iter().enumerate() {
+        rpo[b] = i;
+    }
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &b in &order {
+        for &s in &succ[b] {
+            preds[s].push(b);
+        }
+    }
+    // dominators (Cooper, Harvey, Kennedy)
+    let mut idom = vec![usize::MAX; n];
+    idom[entry] = entry;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in &order[1..] {
+            let mut new = usize::MAX;
+            for &p in &preds[b] {
+                if idom[p] == usize::MAX {
+                    continue;
+                }
+                new = if new == usize::MAX {
+                    p
+                } else {
+                    let (mut x, mut y) = (p, new);
+                    while x != y {
+                        while rpo[x] > rpo[y] {
+                            x = idom[x];
+                        }
+                        while rpo[y] > rpo[x] {
+                            y = idom[y];
+                        }
+                    }
+                    x
+                };
+            }
+            if new != usize::MAX && idom[b] != new {
+                idom[b] = new;
+                changed = true;
+            }
+        }
+    }
+    let dominates = |a: usize, mut b: usize| loop {
+        if a == b {
+            return true;
+        }
+        if b == entry {
+            return false;
+        }
+        b = idom[b];
+    };
+    let mut loop_header = vec![false; n];
+    let mut forward_in = vec![0u32; n];
+    for &b in &order {
+        for &s in &succ[b] {
+            if rpo[s] <= rpo[b] {
+                if !dominates(s, b) {
+                    return None;
+                }
+                loop_header[s] = true;
+            } else {
+                forward_in[s] += 1;
+            }
+        }
+    }
+    let merge: Vec<bool> = forward_in.iter().map(|&c| c >= 2).collect();
+    let mut merge_children: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &b in &order[1..] {
+        if merge[b] {
+            merge_children[idom[b]].push(b);
+        }
+    }
+    for c in &mut merge_children {
+        c.sort_by_key(|&b| std::cmp::Reverse(rpo[b]));
+    }
+    Some(Structure { rpo, loop_header, merge, merge_children })
 }
 
 const CPU: u32 = 0;
@@ -249,6 +389,8 @@ impl<'a> Emitter<'a> {
             extra: 0,
             cur: 0,
             locals,
+            structured: None,
+            ctx: Vec::new(),
         }
     }
 
@@ -318,8 +460,17 @@ impl<'a> Emitter<'a> {
     }
 
     /// Jump to the block at guest address "a" (or leave the unit if it is not ours).
+    /// Blocks are laid out in index order inside nested wasm blocks, so a
+    /// later block is reached by a direct br; only backward jumps go through
+    /// the dispatch loop (pc + br_table).
     fn goto(&mut self, a: u32) {
+        if self.structured.is_some() {
+            return self.structured_goto(a);
+        }
         match self.index.get(&a).copied() {
+            Some(j) if j > self.cur => {
+                self.e(I::Br(j - self.cur - 1 + self.extra));
+            }
             Some(j) => {
                 self.e(I::I32Const(j as i32));
                 self.e(I::LocalSet(self.pc));
@@ -369,6 +520,25 @@ impl<'a> Emitter<'a> {
         self.count_hot();
         let entry_live = self.live_in[&self.f.entry];
         self.load_state(entry_live);
+        if let Some(s) = structure(self.f, &self.index) {
+            // structured control flow ("Beyond Relooper", Ramsey 2022)
+            self.structured = Some(s);
+            let entry = self.index[&self.f.entry] as usize;
+            self.do_tree(entry);
+            self.e(I::Unreachable);
+        } else {
+            self.emit_dispatch();
+        }
+        self.e(I::End); // function
+        let mut func = WFunc::new(self.locals.clone());
+        for i in &self.out {
+            func.instruction(i);
+        }
+        func
+    }
+
+    /// Irreducible control flow: all blocks inside one loop, selected by pc.
+    fn emit_dispatch(&mut self) {
         let entry_idx = self.index[&self.f.entry];
         self.e(I::I32Const(entry_idx as i32));
         self.e(I::LocalSet(self.pc));
@@ -379,36 +549,105 @@ impl<'a> Emitter<'a> {
         self.e(I::LocalGet(self.pc));
         let targets: Vec<u32> = (0..self.n).collect();
         self.e(I::BrTable(targets.into(), 0));
-        let blocks: Vec<&Block> = self.f.blocks.values().collect();
-        for (k, b) in blocks.into_iter().enumerate() {
+        for k in 0..self.n as usize {
             self.e(I::End);
-            self.cur = k as u32;
-            self.extra = 0;
-            if self.opts.trace_blocks {
-                self.store_state(opt::ALL_REGS & self.modified);
-                self.e(I::LocalGet(CPU));
-                self.e(I::I32Const(abi::helper::TRACE));
-                self.e(I::I32Const(b.addr as i32));
-                self.e(I::I32Const(0));
-                self.e(I::Call(F_HELPER));
-                self.e(I::Drop);
-            }
-            for inst in &b.insts {
-                self.inst(inst);
-            }
-            if b.back_edge {
-                self.budget(b.guest_insns);
-            }
-            self.term(&b.term);
+            self.block_code(k);
         }
         self.e(I::End); // loop
         self.e(I::Unreachable);
-        self.e(I::End); // function
-        let mut func = WFunc::new(self.locals.clone());
-        for i in &self.out {
-            func.instruction(i);
+    }
+
+    /// The code of block k: its instructions and terminator.
+    fn block_code(&mut self, k: usize) {
+        let f = self.f;
+        let b = f.blocks.values().nth(k).expect("block index");
+        self.cur = k as u32;
+        self.extra = 0;
+        if self.opts.trace_blocks {
+            self.store_state(opt::ALL_REGS & self.modified);
+            self.e(I::LocalGet(CPU));
+            self.e(I::I32Const(abi::helper::TRACE));
+            self.e(I::I32Const(b.addr as i32));
+            self.e(I::I32Const(0));
+            self.e(I::Call(F_HELPER));
+            self.e(I::Drop);
         }
-        func
+        for inst in &b.insts {
+            self.inst(inst);
+        }
+        if b.back_edge {
+            self.budget(b.guest_insns);
+        }
+        self.term(&b.term);
+    }
+
+    /// Code for block x and the blocks it dominates.
+    fn do_tree(&mut self, x: usize) {
+        let s = self.structured.as_ref().unwrap();
+        let header = s.loop_header[x];
+        let ys = s.merge_children[x].clone();
+        if header {
+            self.e(I::Loop(BlockType::Empty));
+            self.ctx.push(Ctx::Loop(x));
+        }
+        self.node_within(x, &ys);
+        if header {
+            self.ctx.pop();
+            self.e(I::End);
+        }
+    }
+
+    /// Block x's code inside one wasm block per merge child (outermost: highest
+    /// reverse postorder); each merge child's code follows its block's end.
+    fn node_within(&mut self, x: usize, ys: &[usize]) {
+        match ys.split_first() {
+            None => self.block_code(x),
+            Some((&y, rest)) => {
+                self.e(I::Block(BlockType::Empty));
+                self.ctx.push(Ctx::Follow(y));
+                self.node_within(x, rest);
+                self.ctx.pop();
+                self.e(I::End);
+                self.do_tree(y);
+            }
+        }
+    }
+
+    /// Structured jump: br to an enclosing loop (back edge) or block (merge
+    /// node), or emit the target's code here (its only forward predecessor).
+    fn structured_goto(&mut self, a: u32) {
+        let Some(&t) = self.index.get(&a) else { return self.exit_to_const(a) };
+        let (t, src) = (t as usize, self.cur as usize);
+        let s = self.structured.as_ref().unwrap();
+        let want = if s.rpo[t] <= s.rpo[src] {
+            Some(Ctx::Loop(t))
+        } else if s.merge[t] {
+            Some(Ctx::Follow(t))
+        } else {
+            None
+        };
+        match want {
+            Some(label) => match self.ctx.iter().rposition(|c| *c == label) {
+                Some(pos) => self.e(I::Br((self.ctx.len() - 1 - pos) as u32)),
+                // not expected for reducible graphs: leave through the lookup
+                None => self.exit_to_const(a),
+            },
+            None => {
+                let saved = (self.cur, self.extra);
+                self.do_tree(t);
+                (self.cur, self.extra) = saved;
+            }
+        }
+    }
+
+    /// A label opened by a terminator (if/else, switch arms).
+    fn open_label(&mut self) {
+        self.extra += 1;
+        self.ctx.push(Ctx::Other);
+    }
+    fn close_label(&mut self) {
+        self.extra -= 1;
+        self.ctx.pop();
     }
 
     fn budget(&mut self, n: u32) {
@@ -457,22 +696,19 @@ impl<'a> Emitter<'a> {
         match t {
             Term::Jump(a) => {
                 let next_idx = self.cur + 1;
-                if self.index.get(a) == Some(&next_idx) {
-                    // fall through into the next block's code
-                    self.e(I::I32Const(next_idx as i32));
-                    self.e(I::LocalSet(self.pc));
-                } else {
+                // dispatch layout: the next block's code follows, fall through
+                if self.structured.is_some() || self.index.get(a) != Some(&next_idx) {
                     self.goto(*a);
                 }
             }
             Term::Branch(c, a, b) => {
                 self.get(*c);
                 self.e(I::If(BlockType::Empty));
-                self.extra += 1;
+                self.open_label();
                 self.goto(*a);
                 self.e(I::Else);
                 self.goto(*b);
-                self.extra -= 1;
+                self.close_label();
                 self.e(I::End);
                 self.e(I::Unreachable);
             }
@@ -492,9 +728,13 @@ impl<'a> Emitter<'a> {
                 for (i, &a) in distinct.iter().enumerate() {
                     self.e(I::End);
                     // inside: blocks i+1..m-1 and the default block
-                    self.extra += m - i as u32;
+                    for _ in 0..m - i as u32 {
+                        self.open_label();
+                    }
                     self.goto(a);
-                    self.extra -= m - i as u32;
+                    for _ in 0..m - i as u32 {
+                        self.close_label();
+                    }
                 }
                 self.e(I::End); // default: index out of range
                 self.e(I::I32Const(abi::EXIT_UNIMPLEMENTED as i32));
@@ -528,10 +768,7 @@ impl<'a> Emitter<'a> {
                 self.e(I::LocalGet(self.tmp));
                 self.e(I::Return);
                 self.e(I::End);
-                if self.index.get(ret) == Some(&(self.cur + 1)) {
-                    self.e(I::I32Const((self.cur + 1) as i32));
-                    self.e(I::LocalSet(self.pc));
-                } else {
+                if self.structured.is_some() || self.index.get(ret) != Some(&(self.cur + 1)) {
                     self.goto(*ret);
                 }
             }
