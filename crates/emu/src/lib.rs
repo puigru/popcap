@@ -5,6 +5,7 @@
 //! to provide time, graphics, audio and input.
 
 pub mod api;
+pub mod d3d;
 pub mod gfx;
 pub mod host;
 pub mod mem;

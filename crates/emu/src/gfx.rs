@@ -49,6 +49,21 @@ pub struct Surface {
     pub dc: u32,
     /// bytes per pixel: 4 (X8R8G8B8) or 2 (R5G6B5)
     pub bpp: u32,
+    /// pixel layout (textures may carry alpha); Native = R5G6B5 or X8R8G8B8 by bpp
+    pub fmt: PixFmt,
+    /// attached Z-buffer surface (Direct3D)
+    pub zbuf: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PixFmt {
+    #[default]
+    Native,
+    Argb8888,
+    Argb1555,
+    Argb4444,
+    Xrgb1555,
+    Z16,
 }
 
 #[derive(Default)]
@@ -237,6 +252,8 @@ fn dd_query_interface(e: &mut Emu, a: &Args) -> Ret {
             let vt = dd7_vtable(e);
             Some(new_object(e, vt, 16))
         }
+        // IDirect3D7: software Direct3D (see d3d.rs)
+        "F5049E77-4861-11D2-A407-00A0C90629A8" => Some(crate::d3d::d3d7_object(e, a.get(0))),
         _ => None,
     };
     if let Some(o) = obj {
@@ -289,8 +306,30 @@ fn display_size(e: &Emu) -> (u32, u32) {
 
 /// DDPIXELFORMAT for 4 (X8R8G8B8) or 2 (R5G6B5) bytes per pixel.
 fn write_pixel_format(e: &Emu, p: u32, bpp: u32) {
+    write_pixel_format_fmt(e, p, bpp, PixFmt::Native);
+}
+
+/// DDPIXELFORMAT for a surface's layout.
+pub(crate) fn write_pixel_format_fmt(e: &Emu, p: u32, bpp: u32, fmt: PixFmt) {
     e.g.fill(p, 32, 0);
     e.g.w32(p, 32);
+    let (flags, bits, masks): (u32, u32, [u32; 4]) = match fmt {
+        PixFmt::Argb8888 => (0x41, 32, [0x00FF_0000, 0xFF00, 0xFF, 0xFF00_0000]),
+        PixFmt::Argb1555 => (0x41, 16, [0x7C00, 0x03E0, 0x001F, 0x8000]),
+        PixFmt::Argb4444 => (0x41, 16, [0x0F00, 0x00F0, 0x000F, 0xF000]),
+        PixFmt::Xrgb1555 => (0x40, 16, [0x7C00, 0x03E0, 0x001F, 0]),
+        // DDPF_ZBUFFER: depth 16, Z mask
+        PixFmt::Z16 => (0x400, 16, [0, 0xFFFF, 0, 0]),
+        PixFmt::Native => (0x40, 0, [0; 4]),
+    };
+    if fmt != PixFmt::Native {
+        e.g.w32(p + 4, flags);
+        e.g.w32(p + 12, bits);
+        for (i, m) in masks.iter().enumerate() {
+            e.g.w32(p + 16 + 4 * i as u32, *m);
+        }
+        return;
+    }
     e.g.w32(p + 4, 0x40); // DDPF_RGB
     if bpp == 2 {
         e.g.w32(p + 12, 16);
@@ -457,7 +496,16 @@ fn surf_vtable(e: &mut Emu) -> u32 {
                 }))
             }),
             ("Release", 1, surf_release),
-            ("AddAttachedSurface", 2, ok),
+            ("AddAttachedSurface", 2, |e, a| {
+                // Direct3D: a Z-buffer attached to a render target
+                let att = a.get(1);
+                if e.dd.surfaces.get(&att).is_some_and(|s| s.fmt == PixFmt::Z16) {
+                    if let Some(s) = e.dd.surfaces.get_mut(&a.get(0)) {
+                        s.zbuf = att;
+                    }
+                }
+                Ret::V(DD_OK)
+            }),
             ("AddOverlayDirtyRect", 2, unimpl),
             ("Blt", 6, surf_blt),
             ("BltBatch", 4, unimpl),
@@ -467,7 +515,8 @@ fn surf_vtable(e: &mut Emu) -> u32 {
             ("EnumOverlayZOrders", 4, unimpl),
             ("Flip", 3, surf_flip),
             ("GetAttachedSurface", 3, |e, a| {
-                let back = e.dd.surfaces.get(&a.get(0)).map_or(0, |s| s.back);
+                let want_z = e.g.u32(a.get(1)) & 0x2_0000 != 0;
+                let back = e.dd.surfaces.get(&a.get(0)).map_or(0, |s| if want_z { s.zbuf } else { s.back });
                 if back == 0 {
                     return Ret::V(DDERR_NOTFOUND);
                 }
@@ -505,8 +554,8 @@ fn surf_vtable(e: &mut Emu) -> u32 {
             ("GetOverlayPosition", 3, unimpl),
             ("GetPalette", 2, |_, _| Ret::V(0x8876_0367)),
             ("GetPixelFormat", 2, |e, a| {
-                let bpp = e.dd.surfaces.get(&a.get(0)).map_or(4, |s| s.bpp);
-                write_pixel_format(e, a.get(1), bpp);
+                let (bpp, fmt) = e.dd.surfaces.get(&a.get(0)).map_or((4, PixFmt::Native), |s| (s.bpp, s.fmt));
+                write_pixel_format_fmt(e, a.get(1), bpp, fmt);
                 Ret::V(DD_OK)
             }),
             ("GetSurfaceDesc", 2, |e, a| {
@@ -618,7 +667,7 @@ fn write_desc(e: &Emu, p: u32, s: &Surface, with_ptr: bool) {
         e.g.w32(p + 64, lo);
         e.g.w32(p + 68, hi);
     }
-    write_pixel_format(e, p + 72, s.bpp);
+    write_pixel_format_fmt(e, p + 72, s.bpp, s.fmt);
     e.g.w32(p + 104, s.caps);
 }
 
@@ -637,40 +686,48 @@ fn dd_create_surface(e: &mut Emu, a: &Args) -> Ret {
     let mut caps = if flags & 1 != 0 { e.g.u32(d + 104) } else { 0 };
     let (mut w, mut h) = (e.g.u32(d + 12), e.g.u32(d + 8));
     let primary = caps & DDSCAPS_PRIMARYSURFACE != 0;
-    if caps & 0x2_0000 != 0 {
-        e.log("CreateSurface: Z-buffer not supported");
-        return Ret::V(DDERR_UNSUPPORTED);
-    }
+    let zbuffer = caps & 0x2_0000 != 0;
     if primary {
         (w, h) = display_size(e);
         caps |= DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM | DDSCAPS_FRONTBUFFER;
     } else if caps & DDSCAPS_SYSTEMMEMORY == 0 {
         caps |= DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM;
     }
-    if caps & 0xFF00_0000 == 0 && caps & (DDSCAPS_OFFSCREENPLAIN | 0x1000 | 0x2000) == 0 && !primary {
+    if caps & 0xFF00_0000 == 0 && caps & (DDSCAPS_OFFSCREENPLAIN | 0x1000 | 0x2000) == 0 && !primary && !zbuffer {
         caps |= DDSCAPS_OFFSCREENPLAIN;
     }
     if w == 0 || h == 0 {
         return Ret::V(DDERR_INVALIDPARAMS);
     }
     // pixel format: requested (DDSD_PIXELFORMAT) or the display mode's
-    let bpp = if flags & 0x1000 != 0 && !primary {
-        match e.g.u32(d + 72 + 12) {
-            16 => 2,
-            32 => 4,
-            other => {
+    let (bpp, fmt) = if zbuffer {
+        (2, PixFmt::Z16)
+    } else if flags & 0x1000 != 0 && !primary {
+        let pf = d + 72;
+        let (pflags, bits) = (e.g.u32(pf + 4), e.g.u32(pf + 12));
+        let (r, a_mask) = (e.g.u32(pf + 16), if e.g.u32(pf + 4) & 1 != 0 { e.g.u32(pf + 28) } else { 0 });
+        let _ = pflags;
+        match (bits, r, a_mask) {
+            (16, 0x7C00, 0x8000) => (2, PixFmt::Argb1555),
+            (16, 0x7C00, _) => (2, PixFmt::Xrgb1555),
+            (16, 0x0F00, _) => (2, PixFmt::Argb4444),
+            (16, _, _) => (2, PixFmt::Native),
+            (32, _, 0xFF00_0000) => (4, PixFmt::Argb8888),
+            (32, _, _) => (4, PixFmt::Native),
+            (other, _, _) => {
                 e.log(&format!("CreateSurface: {other}-bit pixel format not supported"));
                 return Ret::V(DDERR_UNSUPPORTED);
             }
         }
     } else {
-        mode_bpp(e)
+        (mode_bpp(e), PixFmt::Native)
     };
     if w as u64 * h as u64 * bpp as u64 > 64 << 20 {
         e.log(&format!("CreateSurface: {w}x{h} (flags {flags:#x}, caps {caps:#x}) is too large"));
         return Ret::V(0x8007_000E); // DDERR_OUTOFMEMORY
     }
     let obj = make_surface(e, w, h, caps, primary, bpp);
+    e.dd.surfaces.get_mut(&obj).unwrap().fmt = fmt;
     if flags & 0x20 != 0 && caps & (DDSCAPS_FLIP | DDSCAPS_COMPLEX) != 0 {
         let back = make_surface(e, w, h, (caps & !(DDSCAPS_FRONTBUFFER | DDSCAPS_PRIMARYSURFACE)) | DDSCAPS_BACKBUFFER, false, bpp);
         e.dd.surfaces.get_mut(&obj).unwrap().back = back;
