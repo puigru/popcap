@@ -44,7 +44,7 @@ pub const CLANG_ARGS: &[&str] = &[
 /// [MODULE_REGION]), so a linked module can be cached and reused in any
 /// session. "__table_base" is unused (the modules have no element segments).
 pub fn wasm_ld_args(exports: &[String]) -> Vec<String> {
-    let mut a: Vec<String> = ["--experimental-pic", "-pie", "--no-entry", "--import-memory", "--import-table", "--allow-undefined", "--strip-all"]
+    let mut a: Vec<String> = ["--experimental-pic", "-pie", "--no-entry", "--import-memory", "--import-table", "--allow-undefined", "--strip-debug"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -60,6 +60,22 @@ pub fn wasm_ld_args(exports: &[String]) -> Vec<String> {
 /// default addresses, which belong to the runtime itself.
 pub const MODULE_REGION: u32 = 16 << 10;
 pub const MODULE_STACK: u32 = 4 << 10;
+
+/// Cache key of a tier-2 module: a 128-bit hash of its LLVM IR (and of the
+/// toolchain arguments) as hex. Stable across sessions and hosts. (Modules
+/// keep their name section: profiles show the guest address.)
+pub fn module_key(ll: &str) -> String {
+    let mut a: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut b: u64 = 0x8422_2325_cbf2_9ce4 ^ ll.len() as u64;
+    let ld = wasm_ld_args(&[]).join(" ");
+    for chunk in [ll.as_bytes(), CLANG_ARGS.join(" ").as_bytes(), ld.as_bytes(), b"pic1"] {
+        for &x in chunk {
+            a = (a ^ x as u64).wrapping_mul(0x0000_0100_0000_01B3);
+            b = (b.rotate_left(5) ^ x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+    format!("{a:016x}{b:016x}")
+}
 
 /// Bytes of the data section and whether the module has an element section
 /// (None if it cannot be parsed).
@@ -123,12 +139,89 @@ miss:
     } else {
         out.push_str("\ndefine internal i32 @lk(i32 %a) alwaysinline {\n  %r = call i32 @rt_lookup(i32 %a)\n  ret i32 %r\n}\n");
     }
+    let mut used = std::collections::BTreeSet::new();
     for (name, f) in funcs {
-        out.push_str(&Emitter::new(f, opts).emit(name));
+        let (body, tags) = Emitter::new(f, opts).emit(name);
+        out.push_str(&tbaa_tags(&body, &tags, &mut used));
     }
     out.push_str(&intrinsic_declarations(&out));
+    out.push_str(&tbaa_nodes(&used));
     out
 }
+
+/// Type-based alias tags for memory accesses: guest memory and the CPU block
+/// (and the runtime memory around it) never overlap, and distinct fields of
+/// the CPU block never overlap each other, so LLVM may keep CPU state (x87 TOP
+/// and slots, MMX/SSE registers, ...) in registers across other accesses.
+/// Tags: TAG_GUEST, TAG_CPU (a CPU-block access at an unknown offset: aliases
+/// every field), TAG_FPU_ST (the x87 slots at a TOP-relative index) and one
+/// tag per fixed CPU-block offset (CPU_FIELD + offset). Allocas stay untagged.
+const TAG_GUEST: u32 = 1;
+const TAG_CPU: u32 = 2;
+const TAG_FPU_ST: u32 = 3;
+const CPU_FIELD: u32 = 0x1000;
+
+/// Tag of a CPU-block access at a constant offset.
+fn cpu_field_tag(off: u32) -> u32 {
+    if (abi::FPU_ST..abi::FPU_ST + 64).contains(&off) {
+        // a fixed x87 slot (MMX registers): may be any TOP-relative slot
+        TAG_FPU_ST
+    } else {
+        CPU_FIELD + off
+    }
+}
+
+/// Metadata for the tags used: a root, "guest" and "cpu" under it, the x87
+/// slots and each field under "cpu". Access tag of type node n: !(n + 1).
+fn tbaa_nodes(used: &std::collections::BTreeSet<u32>) -> String {
+    let mut s = String::from("\n!100000 = !{!\"x86jit\"}\n");
+    let node = |t: u32| 200_000 + 2 * t;
+    let _ = writeln!(s, "!{} = !{{!\"guest\", !100000, i64 0}}", node(TAG_GUEST));
+    let _ = writeln!(s, "!{} = !{{!\"cpu\", !100000, i64 0}}", node(TAG_CPU));
+    let _ = writeln!(s, "!{} = !{{!\"cpu.st\", !{}, i64 0}}", node(TAG_FPU_ST), node(TAG_CPU));
+    for &t in used {
+        if t >= CPU_FIELD {
+            let _ = writeln!(s, "!{} = !{{!\"cpu.{:x}\", !{}, i64 0}}", node(t), t - CPU_FIELD, node(TAG_CPU));
+        }
+    }
+    for t in [TAG_GUEST, TAG_CPU, TAG_FPU_ST].into_iter().chain(used.iter().copied().filter(|&t| t >= CPU_FIELD)) {
+        let _ = writeln!(s, "!{} = !{{!{}, !{}, i64 0}}", node(t) + 1, node(t), node(t));
+    }
+    s
+}
+
+/// Annotate the loads and stores of one function: pointers made by
+/// inttoptr of a guest address are guest memory; CPU-block pointers carry the
+/// tag the emitter chose.
+fn tbaa_tags(body: &str, cpu_tags: &std::collections::HashMap<String, u32>, used: &mut std::collections::BTreeSet<u32>) -> String {
+    let mut guest = std::collections::HashSet::new();
+    for line in body.lines() {
+        let t = line.trim_start();
+        if let Some((name, rhs)) = t.split_once(" = ") {
+            if rhs.starts_with("inttoptr i32 ") {
+                guest.insert(name.to_string());
+            }
+        }
+    }
+    let mut out = String::with_capacity(body.len() + body.len() / 8);
+    for line in body.lines() {
+        out.push_str(line);
+        let t = line.trim_start();
+        let is_mem = t.starts_with("store ") || t.split_once(" = ").is_some_and(|(_, r)| r.starts_with("load "));
+        if is_mem && !line.contains("!tbaa") {
+            if let Some(p) = line.split(", ptr ").nth(1).map(|s| s.split(',').next().unwrap_or("").trim()) {
+                let tag = if guest.contains(p) { Some(TAG_GUEST) } else { cpu_tags.get(p).copied() };
+                if let Some(tag) = tag {
+                    used.insert(tag);
+                    let _ = write!(out, ", !tbaa !{}", 200_000 + 2 * tag + 1);
+                }
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
 
 /// "declare" lines for every @llvm.* intrinsic called in "text" that the
 /// prelude does not declare (the vector intrinsics depend on lane shapes).
@@ -252,6 +345,10 @@ struct Emitter<'a> {
     t: u32,
     live_in: BTreeMap<u32, Live>,
     modified: Live,
+    /// i32 constants of the function (for CPU-block offsets)
+    consts: std::collections::HashMap<u32, u32>,
+    /// TBAA tag of each CPU-block pointer (see tbaa_tags)
+    cpu_tags: std::collections::HashMap<String, u32>,
 }
 
 impl<'a> Emitter<'a> {
@@ -263,7 +360,15 @@ impl<'a> Emitter<'a> {
                 modified |= opt::implicit(i).1;
             }
         }
-        Emitter { f, o, s: String::new(), t: 0, live_in, modified }
+        let mut consts = std::collections::HashMap::new();
+        for b in f.blocks.values() {
+            for i in &b.insts {
+                if let Inst::I32(d, c) = i {
+                    consts.insert(d.0, *c);
+                }
+            }
+        }
+        Emitter { f, o, s: String::new(), t: 0, live_in, modified, consts, cpu_tags: std::collections::HashMap::new() }
     }
 
     fn l(&mut self, line: &str) {
@@ -290,6 +395,7 @@ impl<'a> Emitter<'a> {
     fn cpu_ptr(&mut self, off: u32) -> String {
         let t = self.tmp();
         self.l(&format!("{t} = getelementptr i8, ptr %cpup, i32 {off}"));
+        self.cpu_tags.insert(t.clone(), cpu_field_tag(off));
         t
     }
     fn reg_slot(r: u8) -> String {
@@ -371,7 +477,7 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn emit(mut self, name: &str) -> String {
+    fn emit(mut self, name: &str) -> (String, std::collections::HashMap<String, u32>) {
         let mut head = String::new();
         let _ = writeln!(head, "\ndefine i32 @{name}(i32 %cpu) {{\nentry:");
         head.push_str("  %cpup = inttoptr i32 %cpu to ptr\n");
@@ -403,7 +509,7 @@ impl<'a> Emitter<'a> {
         }
         head.push_str(&self.s);
         head.push_str("}\n");
-        head
+        (head, self.cpu_tags)
     }
 
     fn budget(&mut self, n: u32) {
@@ -502,10 +608,15 @@ impl<'a> Emitter<'a> {
         match space {
             Space::Guest => self.guest_ptr(addr, off),
             Space::Cpu => {
+                if let Some(&c) = self.consts.get(&addr.0) {
+                    return self.cpu_ptr(off.wrapping_add(c));
+                }
                 let a = self.tmp();
                 self.l(&format!("{a} = getelementptr i8, ptr %cpup, i32 {}", v(addr)));
                 let p = self.tmp();
                 self.l(&format!("{p} = getelementptr i8, ptr {a}, i32 {off}"));
+                // x87 slots at a TOP-relative index; any other dynamic offset may be anywhere
+                self.cpu_tags.insert(p.clone(), if off == abi::FPU_ST { TAG_FPU_ST } else { TAG_CPU });
                 p
             }
         }
