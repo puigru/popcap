@@ -8,7 +8,7 @@
 {"game":"Bejeweled 3","exe":"Bejeweled3.exe","nativeFps":100,"fps":98,"busy":78,"ratio":0.98}
 {"game":"Bejeweled Twist","exe":"BejeweledTwist.exe","nativeFps":99.93,"fps":100,"busy":44,"ratio":1}
 {"game":"Big Money","exe":"BigMoney.exe","nativeFps":12.5,"fps":13,"busy":5,"ratio":1.04}
-{"game":"Bonnie's Bookstore","exe":"BonniesBookstore.exe","nativeFps":76.62,"fps":32,"busy":6,"ratio":0.42}
+{"game":"Bonnie's Bookstore","exe":"BonniesBookstore.exe","nativeFps":76.62,"fps":32,"busy":6,"ratio":0.42,"nativeFpsRepeat":33,"ratioRepeat":0.97,"note":"Wine repeats (fresh state, 20-30 s): 33 fps windowed in 3 of 4 runs, the game pacing itself with Sleep(29) like here; the 76.6 baseline came from a Wine state where it used its fullscreen 80 fps target"}
 {"game":"Bookworm Deluxe","exe":"Bookworm.exe","nativeFps":12.5,"fps":13,"busy":6,"ratio":1.04}
 {"game":"Chuzzle Deluxe","exe":"Chuzzle.exe","nativeFps":0,"fps":102,"busy":98,"ratio":null}
 {"game":"Cosmic Bugs","exe":"CosmicBugs.exe","nativeFps":434.38,"fps":997,"busy":98,"ratio":2.3}
