@@ -84,29 +84,67 @@ impl Builder {
     fn vshift(&mut self, op: VShiftOp, lane: Lane, a: V, c: V) -> V {
         self.v(|d| Inst::VShift(d, op, lane, a, c))
     }
-    /// MMX instructions put the x87 unit in MMX mode: TOP = 0
+    /// MMX instructions put the x87 unit in MMX mode: TOP = 0 (once per
+    /// block while no x87 instruction intervenes)
     fn mmx_touch(&mut self) {
+        if self.mmx_top0 {
+            return;
+        }
         let z = self.c(0);
         self.set_top(z);
+        self.mmx_top0 = true;
     }
+    // SIMD registers are cached in the block like the x87 slots: reads after
+    // the first use the cached value, writes stay pending until vflush (block
+    // end, helpers, guards).
     fn read_xmm(&mut self, n: u8) -> V {
-        self.cpu_load(MemTy::V128, abi::CPU_XMM + 16 * n as u32)
+        if let Some((v, _)) = self.vregs[n as usize] {
+            return v;
+        }
+        let v = self.cpu_load(MemTy::V128, abi::CPU_XMM + 16 * n as u32);
+        self.vregs[n as usize] = Some((v, false));
+        v
     }
     fn write_xmm(&mut self, n: u8, v: V) {
-        self.cpu_store(MemTy::V128, abi::CPU_XMM + 16 * n as u32, v);
+        self.vregs[n as usize] = Some((v, true));
     }
     fn read_mm64(&mut self, n: u8) -> V {
+        if let Some((v, _)) = self.vregs[8 + n as usize] {
+            return v;
+        }
         // MMX registers alias the x87 slots: no cached x87 values may be pending
         self.fflush();
-        self.cpu_load(MemTy::I64, abi::FPU_ST + 8 * n as u32)
+        let v = self.cpu_load(MemTy::I64, abi::FPU_ST + 8 * n as u32);
+        self.vregs[8 + n as usize] = Some((v, false));
+        v
     }
     fn write_mm64(&mut self, n: u8, x: V) {
+        // pending x87 writes go first; the x87 view of the slot then reloads
+        // (after the MMX value is stored, see Builder::st)
         self.fflush();
-        self.cpu_store(MemTy::I64, abi::FPU_ST + 8 * n as u32, x);
-        // the x87 view of the slot changed
-        let keep_top = self.ftop0;
+        let (keep_top, top0) = (self.ftop0, self.mmx_top0);
         self.finvalidate();
-        self.ftop0 = keep_top;
+        (self.ftop0, self.mmx_top0) = (keep_top, top0);
+        self.vregs[8 + n as usize] = Some((x, true));
+    }
+    /// Store pending MMX writes (the cache stays valid).
+    pub(crate) fn mm_flush(&mut self) {
+        for n in 0..8u32 {
+            if let Some((v, true)) = self.vregs[8 + n as usize] {
+                self.cpu_store(MemTy::I64, abi::FPU_ST + 8 * n, v);
+                self.vregs[8 + n as usize] = Some((v, false));
+            }
+        }
+    }
+    /// Store pending SIMD writes (the cache stays valid).
+    pub(crate) fn vflush(&mut self) {
+        for n in 0..8u32 {
+            if let Some((v, true)) = self.vregs[n as usize] {
+                self.cpu_store(MemTy::V128, abi::CPU_XMM + 16 * n, v);
+                self.vregs[n as usize] = Some((v, false));
+            }
+        }
+        self.mm_flush();
     }
 }
 

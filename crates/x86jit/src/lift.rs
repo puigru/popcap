@@ -75,6 +75,11 @@ pub struct Builder {
     fdelta: u32,
     fslots: [Option<(V, bool)>; 8],
     ftop_dirty: bool,
+    /// MMX/SSE registers cached in this block: xmm0..7 then mm0..7 as
+    /// (value, dirty); dirty ones are stored by vflush (see lift/simd.rs)
+    pub(crate) vregs: [Option<(V, bool)>; 16],
+    /// TOP is known to be 0 since the last MMX instruction (no x87 since)
+    pub(crate) mmx_top0: bool,
     ins_addr: u32,
     /// an operand used a register the lifter does not model (MMX/SSE/...)
     bad_register: Option<Register>,
@@ -94,6 +99,8 @@ impl Builder {
             fdelta: 0,
             fslots: [None; 8],
             ftop_dirty: false,
+            vregs: [None; 16],
+            mmx_top0: false,
             ins_addr: 0,
             bad_register: None,
             unimpl: Vec::new(),
@@ -178,11 +185,13 @@ impl Builder {
         self.insts.push(Inst::Store(ty, space, addr, off, val));
     }
     fn helper(&mut self, id: i32, a: V, b: V) -> V {
-        // helpers read and write the x87 state in the CPU block
+        // helpers read and write the x87 and SIMD state in the CPU block
         self.fflush();
+        self.vflush();
         let v = self.val(Ty::I32);
         self.insts.push(Inst::Helper(Some(v), id, a, b));
         self.finvalidate();
+        self.vregs = [None; 16];
         v
     }
     fn cpu_load(&mut self, ty: MemTy, off: u32) -> V {
@@ -607,6 +616,8 @@ impl Builder {
         if let Some((v, _)) = self.fslots[k as usize] {
             return v;
         }
+        // the slot's memory must hold pending MMX writes (registers alias)
+        self.mm_flush();
         let a = self.fslot_addr(k);
         let v = self.load(MemTy::F64, Space::Cpu, a, abi::FPU_ST);
         self.fslots[k as usize] = Some((v, false));
@@ -615,16 +626,24 @@ impl Builder {
     fn set_st(&mut self, i: u32, v: V) {
         let k = (self.fdelta + i) & 7;
         self.ftop0();
+        // an x87 write may land in any MMX register: store pending MMX writes
+        // first (this one is stored after them) and forget cached MMX values
+        self.mm_flush();
+        for r in &mut self.vregs[8..] {
+            *r = None;
+        }
         self.fslots[k as usize] = Some((v, true));
     }
     fn fpush(&mut self, v: V) {
         self.ftop0();
+        self.mmx_top0 = false;
         self.fdelta = (self.fdelta + 7) & 7;
         self.ftop_dirty = true;
         self.set_st(0, v);
     }
     fn fpop(&mut self) {
         self.ftop0();
+        self.mmx_top0 = false;
         self.fdelta = (self.fdelta + 1) & 7;
         self.ftop_dirty = true;
     }
@@ -649,6 +668,7 @@ impl Builder {
         self.fdelta = 0;
         self.fslots = [None; 8];
         self.ftop_dirty = false;
+        self.mmx_top0 = false;
     }
     /// Set TOP to a known value (fninit, MMX): flush, store it, restart the cache.
     fn set_top(&mut self, t: V) {
@@ -756,16 +776,19 @@ pub fn lift_function(cfg: &FunctionCfg, smc: bool) -> Result<Function, String> {
             let mark = b.insts.len();
             let edi_before = if smc && is_string_store(&ins) { Some(b.reg(EDI)) } else { None };
             let fsave = b.fstate();
+            let vsave = (b.vregs, b.mmx_top0);
             let t = lift_insn(&mut b, &ins, cfg);
             if b.bad_register.take().is_some() {
                 // drop the partial lifting of this instruction and stop here
                 b.insts.truncate(mark);
                 b.set_fstate(fsave);
+                (b.vregs, b.mmx_top0) = vsave;
                 break unimplemented(&mut b, ins.ip32());
             }
             if smc {
                 // the check may leave the block
                 b.fflush();
+                b.vflush();
                 let next = ins.next_ip32();
                 if let Some(start) = edi_before {
                     let after = b.reg(EDI);
@@ -790,6 +813,7 @@ pub fn lift_function(cfg: &FunctionCfg, smc: bool) -> Result<Function, String> {
             addr = next;
         };
         b.fflush();
+        b.vflush();
         let term = fix_targets(term, cfg);
         let back_edge = Function::successors(&term).iter().any(|&t| t <= start);
         f.types = std::mem::take(&mut b.types);
@@ -1303,6 +1327,7 @@ fn lift_insn(b: &mut Builder, ins: &Instruction, cfg: &FunctionCfg) -> Option<Te
             let nf = b.bini(Xor, fits, 1);
             let bad = b.bin(Or, unsafe_, nf);
             b.fflush();
+            b.vflush();
             b.insts.push(Inst::Guard(bad, helper::DIV_ERROR, ins.ip32()));
             let rl = b.cvt(CvtOp::Wrap, r);
             match w0 {
@@ -2135,6 +2160,7 @@ fn lift_x87(b: &mut Builder, o: &mut Ops, ins: &Instruction) -> Option<Term> {
                 b.fpop();
             } else {
                 b.ftop0();
+                b.mmx_top0 = false;
                 b.fdelta = (b.fdelta + 7) & 7;
                 b.ftop_dirty = true;
             }
