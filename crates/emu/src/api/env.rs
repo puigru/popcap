@@ -129,6 +129,44 @@ fn expand_into(e: &mut Emu, s: String, buf: u32, size: u32, wide: bool) -> Ret {
 }
 
 pub fn register(r: &mut Registry) {
+    // MSVCRT: getenv returns a pointer to the value, stable while unchanged
+    r.cdecl("MSVCRT.DLL", "getenv", |e, a| {
+        let n = e.g.cstr(a.get(0));
+        let Some(v) = get(e, &n) else { return Ret::V(0) };
+        let key = format!("getenv:{n}={v}");
+        if let Some(&p) = e.string_cache.get(&key) {
+            return Ret::V(p);
+        }
+        let p = e.alloc_cstr(&v);
+        e.string_cache.insert(key, p);
+        Ret::V(p)
+    });
+    r.cdecl("MSVCRT.DLL", "_wgetenv", |e, a| {
+        let n = e.g.wstr(a.get(0));
+        let Some(v) = get(e, &n) else { return Ret::V(0) };
+        let key = format!("wgetenv:{n}={v}");
+        if let Some(&p) = e.string_cache.get(&key) {
+            return Ret::V(p);
+        }
+        let units = v.encode_utf16().count() as u32 + 1;
+        let p = e.alloc(2 * units);
+        e.g.put_wstr(p, &v, units);
+        e.string_cache.insert(key, p);
+        Ret::V(p)
+    });
+    // _putenv("NAME=value"); an empty value removes the variable
+    r.cdecl("MSVCRT.DLL", "_putenv", |e, a| {
+        let s = e.g.cstr(a.get(0));
+        let Some((n, v)) = s.split_once('=') else { return Ret::V(u32::MAX) };
+        set(e, n, (!v.is_empty()).then(|| v.to_string()));
+        Ret::V(0)
+    });
+    r.cdecl("MSVCRT.DLL", "_wputenv", |e, a| {
+        let s = e.g.wstr(a.get(0));
+        let Some((n, v)) = s.split_once('=') else { return Ret::V(u32::MAX) };
+        set(e, n, (!v.is_empty()).then(|| v.to_string()));
+        Ret::V(0)
+    });
     r.sync(K, "GetEnvironmentVariableA", 3, |e, a| {
         let n = e.g.cstr(a.get(0));
         get_var(e, n, a.get(1), a.get(2), false)
