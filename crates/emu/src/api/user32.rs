@@ -496,6 +496,16 @@ pub fn register(r: &mut Registry) {
             with(|e| {
                 e.user.windows.remove(&h);
                 e.user.timers.retain(|t| t.hwnd != h);
+                // the foreground window is gone: the next top-level window
+                // shown becomes the foreground window (a game that restarts
+                // itself in the same process creates a new main window)
+                if e.user.active == h {
+                    e.user.activated = false;
+                    e.user.active = 0;
+                }
+                if e.user.focus == h {
+                    e.user.focus = 0;
+                }
             });
             Ret::V(1)
         })
