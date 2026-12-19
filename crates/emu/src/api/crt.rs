@@ -27,6 +27,43 @@ fn bytes0(e: &Emu, p: u32) -> Vec<u8> {
 
 pub fn register(r: &mut Registry) {
     register_more(r);
+    // setjmp/longjmp over the MSVC _JUMP_BUFFER:
+    // Ebp Ebx Edi Esi Esp Eip Registration TryLevel Cookie UnwindFunc UnwindData[6]
+    for name in ["_setjmp3", "_setjmp"] {
+        r.cdecl(C, name, |e, a| {
+            let buf = a.get(0);
+            let t = e.thread();
+            let regs = [t.reg(5), t.reg(3), t.reg(7), t.reg(6)];
+            let esp = t.reg(4);
+            let fs = t.u32(x86jit::abi::CPU_FS_BASE);
+            for (i, v) in regs.iter().enumerate() {
+                e.g.w32(buf + 4 * i as u32, *v);
+            }
+            e.g.w32(buf + 16, esp + 4);
+            let eip = e.g.u32(esp);
+            e.g.w32(buf + 20, eip);
+            let reg = e.g.u32(fs);
+            e.g.w32(buf + 24, reg);
+            e.g.w32(buf + 28, u32::MAX);
+            e.g.w32(buf + 32, 0x5643_3230); // "VC20"
+            e.g.w32(buf + 36, 0);
+            Ret::V(0)
+        });
+    }
+    r.cdecl(C, "longjmp", |e, a| {
+        let (buf, val) = (a.get(0), a.get(1));
+        let w = |i: u32| e.g.u32(buf + 4 * i);
+        let (ebp, ebx, edi, esi, esp, eip, reg) = (w(0), w(1), w(2), w(3), w(4), w(5), w(6));
+        // the normal cdecl return pops the saved EIP from just below the saved ESP
+        e.g.w32(esp - 4, eip);
+        let t = e.thread();
+        let fs = t.u32(x86jit::abi::CPU_FS_BASE);
+        for (r, v) in [(5, ebp), (3, ebx), (7, edi), (6, esi), (4, esp - 4)] {
+            t.set_reg(r, v);
+        }
+        e.g.w32(fs, reg);
+        Ret::V(if val == 0 { 1 } else { val })
+    });
     r.cdecl(C, "malloc", |e, a| Ret::V(e.heap.alloc(&e.g, &mut e.vm, a.get(0), false).unwrap_or(0)));
     r.cdecl(C, "calloc", |e, a| Ret::V(e.heap.alloc(&e.g, &mut e.vm, a.get(0).wrapping_mul(a.get(1)), true).unwrap_or(0)));
     r.cdecl(C, "free", |e, a| {
