@@ -802,6 +802,7 @@ const GENS: &[(&str, Gen)] = &[
     ("shld", g_shld), ("mul", g_mul), ("div", g_div), ("move", g_move), ("cc", g_cc), ("jcc", g_jcc),
     ("loop", g_loop), ("bits", g_bits), ("flags", g_flags), ("stack", g_stack), ("string", g_string), ("fpu", g_fpu),
     ("fpudeep", g_fpu_deep),
+    ("ftol", g_ftol),
 ];
 
 // ------------------------------------------------------------- execution ---
@@ -1345,4 +1346,37 @@ fn disasm(code: &[u8]) {
         f.format(&ins, &mut s);
         println!("      {:05x}  {s}", ins.ip32());
     }
+}
+
+/// The C runtime's float-to-integer routines, byte for byte (x86jit lifts
+/// calls to them inline): MSVC 2005+ _ftol2_sse with __sse2_available at
+/// DATA+0x3E0 (set), and the MSVC 6 _ftol.
+fn g_ftol(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
+    let mut f = a.create_label();
+    let mut done = a.create_label();
+    let sse = r.below(2) == 0;
+    a.mov(dword_ptr(ebp + 0x3E0), 1)?;
+    a.fld(fpu_m64(r))?;
+    a.call(f)?;
+    // flags after a call are undefined in C code; define them all
+    a.add(ecx, 0)?;
+    a.mov(dword_ptr(ebp + 0x3E4), eax)?;
+    a.mov(dword_ptr(ebp + 0x3E8), edx)?;
+    a.jmp(done)?;
+    a.set_label(&mut f)?;
+    let body: &[u8] = if sse {
+        let flag = (DATA + 0x3E0).to_le_bytes();
+        &[
+            0x83, 0x3D, flag[0], flag[1], flag[2], flag[3], 0x00, 0x74, 0x13, 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08, 0x83, 0xE4, 0xF8, 0xDD, 0x1C, 0x24, 0xF2,
+            0x0F, 0x2C, 0x04, 0x24, 0xC9, 0xC3, 0xCC,
+        ]
+    } else {
+        &[
+            0x55, 0x8B, 0xEC, 0x83, 0xC4, 0xF4, 0x9B, 0xD9, 0x7D, 0xFE, 0x9B, 0x66, 0x8B, 0x45, 0xFE, 0x80, 0xCC, 0x0C, 0x66, 0x89, 0x45, 0xFC, 0xD9, 0x6D,
+            0xFC, 0xDF, 0x7D, 0xF4, 0xD9, 0x6D, 0xFE, 0x8B, 0x45, 0xF4, 0x8B, 0x55, 0xF8, 0xC9, 0xC3,
+        ]
+    };
+    a.db(&body.to_vec())?;
+    a.set_label(&mut done)?;
+    a.nop()
 }

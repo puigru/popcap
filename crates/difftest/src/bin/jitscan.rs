@@ -58,7 +58,7 @@ fn main() {
     }
     let mut bad = Vec::new();
     for (code, (count, ins, path)) in &forms {
-        let mut cfg = FunctionCfg { entry: ins.ip32(), insns: Default::default(), leaders: Default::default(), switches: Default::default(), outside: Default::default() };
+        let mut cfg = FunctionCfg { entry: ins.ip32(), insns: Default::default(), leaders: Default::default(), switches: Default::default(), intrinsics: Default::default(), outside: Default::default() };
         cfg.insns.insert(ins.ip32(), *ins);
         cfg.leaders.insert(ins.ip32());
         let r = std::panic::catch_unwind(|| x86jit::lift::lift_function(&cfg, false));

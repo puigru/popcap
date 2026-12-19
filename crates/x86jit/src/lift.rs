@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use iced_x86::{ConditionCode, FlowControl, Instruction, MemorySize, Mnemonic as M, OpKind, Register};
 
 use crate::abi::{self, helper, Flag, ALL_FLAGS};
-use crate::cfg::FunctionCfg;
+use crate::cfg::{FunctionCfg, Intrinsic};
 use crate::ir::*;
 
 mod simd;
@@ -1603,6 +1603,41 @@ fn lift_insn(b: &mut Builder, ins: &Instruction, cfg: &FunctionCfg) -> Option<Te
             return Some(Term::Branch(cond, ins.near_branch32(), next));
         }
         M::Call => {
+            match cfg.intrinsics.get(&ins.ip32()) {
+                Some(&Intrinsic::Ftol2Sse(flag)) => {
+                    let v = b.st(0);
+                    b.fpop();
+                    let i64v = b.fround_to_i64(v, true);
+                    let lo = b.cvt(CvtOp::Wrap, i64v);
+                    let k32 = b.c64(32);
+                    let s = b.bin64(BinOp::ShrU, i64v, k32);
+                    let hi = b.cvt(CvtOp::Wrap, s);
+                    let i32v = simd::f2i32(b, v, true);
+                    let fa = b.c(flag);
+                    let g = b.load(MemTy::I32, Space::Guest, fa, 0);
+                    let zero = b.c(0);
+                    let sse = b.bin(Ne, g, zero);
+                    let eax = b.select(Ty::I32, sse, i32v, lo);
+                    let old_edx = b.reg(EDX);
+                    let edx = b.select(Ty::I32, sse, old_edx, hi);
+                    b.set_reg(EAX, eax);
+                    b.set_reg(EDX, edx);
+                    return None;
+                }
+                Some(&Intrinsic::Ftol) => {
+                    let v = b.st(0);
+                    b.fpop();
+                    let i64v = b.fround_to_i64(v, true);
+                    let lo = b.cvt(CvtOp::Wrap, i64v);
+                    let k32 = b.c64(32);
+                    let s = b.bin64(BinOp::ShrU, i64v, k32);
+                    let hi = b.cvt(CvtOp::Wrap, s);
+                    b.set_reg(EAX, lo);
+                    b.set_reg(EDX, hi);
+                    return None;
+                }
+                None => {}
+            }
             let target = match ins.op0_kind() {
                 OpKind::NearBranch32 => CallTarget::Direct(ins.near_branch32()),
                 _ => CallTarget::Indirect(o.read(b, 0, 32)),

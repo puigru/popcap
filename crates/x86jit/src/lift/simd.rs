@@ -225,7 +225,7 @@ fn merge_low(b: &mut Builder, lane: Lane, a: V, r: V) -> V {
 
 /// Convert a float scalar (f64) to i32 as cvt(t)ss2si / cvt(t)sd2si:
 /// truncating or round-to-nearest-even; NaN and out-of-range give 0x80000000.
-fn f2i32(b: &mut Builder, f: V, truncate: bool) -> V {
+pub(super) fn f2i32(b: &mut Builder, f: V, truncate: bool) -> V {
     let r = b.fun(if truncate { FUnOp::Trunc } else { FUnOp::Nearest }, f);
     let lo = b.cf(-2147483648.0);
     let hi = b.cf(2147483648.0);

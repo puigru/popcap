@@ -35,6 +35,34 @@ pub struct FunctionCfg {
     pub switches: HashMap<u32, Vec<u32>>,
     /// Addresses we could not or chose not to include; jumps there leave the unit.
     pub outside: BTreeSet<u32>,
+    /// call instruction address -> runtime routine recognised at its target (lifted inline)
+    pub intrinsics: HashMap<u32, Intrinsic>,
+}
+
+/// C runtime routines recognised by their code and lifted as IR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Intrinsic {
+    /// MSVC 2005+ _ftol2_sse: ST0 -> EAX by cvttsd2si when the CRT's
+    /// __sse2_available flag (at this address) is set, else _ftol2 (EDX:EAX)
+    Ftol2Sse(u32),
+    /// MSVC 6 _ftol: ST0 -> EDX:EAX, truncated
+    Ftol,
+}
+
+/// Which intrinsic (if any) is the code at "addr"?
+fn intrinsic_at(src: &dyn CodeSource, addr: u32) -> Option<Intrinsic> {
+    let mut b = [0u8; 39];
+    let n = src.read(addr, &mut b);
+    const SSE_TAIL: [u8; 19] = [0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08, 0x83, 0xE4, 0xF8, 0xDD, 0x1C, 0x24, 0xF2, 0x0F, 0x2C, 0x04, 0x24, 0xC9, 0xC3];
+    // cmp dword [flag], 0; je _ftol2; push ebp; ...; fstp qword [esp]; cvttsd2si eax, [esp]; leave; ret
+    if n >= 28 && b[0] == 0x83 && b[1] == 0x3D && b[6] == 0 && b[7] == 0x74 && b[9..28] == SSE_TAIL {
+        return Some(Intrinsic::Ftol2Sse(u32::from_le_bytes([b[2], b[3], b[4], b[5]])));
+    }
+    const FTOL: [u8; 39] = [
+        0x55, 0x8B, 0xEC, 0x83, 0xC4, 0xF4, 0x9B, 0xD9, 0x7D, 0xFE, 0x9B, 0x66, 0x8B, 0x45, 0xFE, 0x80, 0xCC, 0x0C, 0x66, 0x89, 0x45, 0xFC, 0xD9, 0x6D, 0xFC,
+        0xDF, 0x7D, 0xF4, 0xD9, 0x6D, 0xFE, 0x8B, 0x45, 0xF4, 0x8B, 0x55, 0xF8, 0xC9, 0xC3,
+    ];
+    (n == 39 && b == FTOL).then_some(Intrinsic::Ftol)
 }
 
 const MAX_INSN_LEN: usize = 15;
@@ -135,6 +163,7 @@ pub fn discover(src: &dyn CodeSource, entry: u32, max_insns: usize) -> Result<Fu
         leaders: BTreeSet::new(),
         switches: HashMap::new(),
         outside: BTreeSet::new(),
+        intrinsics: HashMap::new(),
     };
     let mut work = vec![entry];
     cfg.leaders.insert(entry);
@@ -191,6 +220,11 @@ pub fn discover(src: &dyn CodeSource, entry: u32, max_insns: usize) -> Result<Fu
                     break;
                 }
                 FlowControl::Call | FlowControl::IndirectCall => {
+                    if ins.op0_kind() == iced_x86::OpKind::NearBranch32 {
+                        if let Some(k) = intrinsic_at(src, ins.near_branch32()) {
+                            cfg.intrinsics.insert(ins.ip32(), k);
+                        }
+                    }
                     add_target(next, &mut cfg, &mut work);
                     break;
                 }
