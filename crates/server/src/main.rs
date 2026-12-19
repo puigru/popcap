@@ -60,7 +60,12 @@ async fn proxy(State(app): State<App>, Path((item, file)): Path<(String, String)
 #[tokio::main]
 async fn main() {
     let mut args = std::env::args().skip(1);
-    let root: PathBuf = args.next().unwrap_or_else(|| "web".into()).into();
+    let first = args.next();
+    // container healthcheck: popcap-server --health http://HOST:PORT/
+    if first.as_deref() == Some("--health") {
+        std::process::exit(if health(&args.next().unwrap_or_default()) { 0 } else { 1 });
+    }
+    let root: PathBuf = first.unwrap_or_else(|| "web".into()).into();
     let port: u16 = args.next().and_then(|p| p.parse().ok()).unwrap_or(8080);
     let app = App {
         client: reqwest::Client::builder().user_agent("popcap-web/0.1").build().expect("http client"),
@@ -85,4 +90,18 @@ async fn main() {
     println!("popcap-server: serving {} on http://{addr}", root.display());
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind");
     axum::serve(listener, router).await.expect("serve");
+}
+
+/// GET the URL (plain http) and report whether it answered 200.
+fn health(url: &str) -> bool {
+    use std::io::{Read, Write};
+    let rest = url.strip_prefix("http://").unwrap_or(url);
+    let (host, path) = rest.split_once('/').map_or((rest, "/".to_string()), |(h, p)| (h, format!("/{p}")));
+    let Ok(mut s) = std::net::TcpStream::connect(host) else { return false };
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(4)));
+    if write!(s, "GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n").is_err() {
+        return false;
+    }
+    let mut head = [0u8; 12];
+    s.read_exact(&mut head).is_ok() && head.starts_with(b"HTTP/1.") && &head[9..12] == b"200"
 }

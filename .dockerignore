@@ -1,0 +1,6 @@
+target/
+web/pkg/
+web/vendor/
+node_modules/
+*.log
+.git/

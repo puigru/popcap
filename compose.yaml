@@ -1,0 +1,33 @@
+# Komodo stack "popcap-web" on Aeolus: Komodo clones joel/popcap-web and
+# builds the image here. The route https://popcap.aeolus.localdomain comes from
+# npm-komodo-autodiscover (HTTPS: the app needs a secure, cross-origin
+# isolated context for JSPI, WebGPU and the installer cache).
+services:
+  popcap-web:
+    build: .
+    image: local/popcap-web:latest
+    restart: unless-stopped
+    read_only: true
+    healthcheck:
+      test: ["CMD", "popcap-server", "--health", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    networks:
+      - proxied
+    x-npm-komodo-autodiscover:
+      host: popcap.aeolus.localdomain
+      port: 8080
+      certificate_id: 1
+      # installers stream from archive.org through /ia in ranged requests
+      advanced_config: |
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+
+networks:
+  proxied:
+    name: proxied
+    external: true
