@@ -19,6 +19,8 @@ let frames = 0;
 const t0 = performance.now();
 const outDir = opt.out ?? '/tmp/popcap-out';
 fs.mkdirSync(outDir, { recursive: true });
+const savesDir = opt.saves;
+if (savesDir) fs.mkdirSync(savesDir, { recursive: true });
 // tier 2: --tier2=THRESHOLD compiles hot functions with LLVM in a worker thread
 const tier2 = Number(opt.tier2 ?? 0);
 // --tier2cache=DIR: compiled modules keyed by the sha256 of their LLVM IR
@@ -48,12 +50,12 @@ const getWorker = () => {
 // (games that redraw only on change may present fewer than N frames)
 let lastPresent = null;
 let lastDumped = 0;
-function dumpFrame({ w, h, ptr, pitch, n }) {
+function dumpFrame({ w, h, ptr, pitch, n }, name = 'frame-' + String(n).padStart(5, '0')) {
   try {
     const mem = new Uint8Array(wasm.memory.buffer, ptr, pitch * h);
-    fs.writeFileSync(path.join(outDir, 'frame-' + String(n).padStart(5, '0') + '.bgra'), mem);
+    fs.writeFileSync(path.join(outDir, name + '.bgra'), mem);
     fs.writeFileSync(path.join(outDir, 'frame.meta'), JSON.stringify({ w, h, pitch }));
-    lastDumped = n;
+    if (name.startsWith('frame-')) lastDumped = n;
   } catch (e) { console.log('frame dump failed', e); }
 }
 rt.rt_init(suspenders, {
@@ -63,7 +65,16 @@ rt.rt_init(suspenders, {
     lastPresent = { w, h, ptr, pitch, n: frames };
     if (opt.frames && frames % Number(opt.frames) === 0) dumpFrame(lastPresent);
   },
-  persist: (p, data) => { fs.writeFileSync(path.join(outDir, 'saved-' + p.replace(/[\\/:]/g, '_')), data); },
+  persist: (p, data) => {
+    fs.writeFileSync(path.join(outDir, 'saved-' + p.replace(/[\\/:]/g, '_')), data);
+    // --saves=DIR keeps what the game writes across runs, like the browser's
+    // IndexedDB store (an empty write deletes the entry there too)
+    if (savesDir) {
+      const f = path.join(savesDir, encodeURIComponent(p));
+      if (data.length) fs.writeFileSync(f, data);
+      else if (fs.existsSync(f)) fs.unlinkSync(f);
+    }
+  },
   exit: (why) => { console.log('EXIT:', why.split(String.fromCharCode(10))[0]); finish(); },
   // tier 2: linked, position-independent modules cached by the runtime's key of their IR
   tier2: (addr, idx, key, ll) => {
@@ -91,6 +102,7 @@ rt.rt_init(suspenders, {
   },
 });
 rt.rt_new_process(path.basename(dir));
+if (opt.quantum) rt.rt_set_shared_quantum(Number(opt.quantum));
 // functions that reached tier 2 in earlier sessions of this game (kept with
 // the cache): their cached modules install as soon as tier 1 compiles them
 const exeHash = crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, exe))).digest('hex').slice(0, 16);
@@ -129,6 +141,12 @@ for (const spec of (opt.restore ?? '').split(';').filter(Boolean)) {
   const [host, win] = spec.split('@');
   rt.rt_restore_file(win, fs.readFileSync(host));
 }
+let restored = 0;
+for (const f of savesDir ? fs.readdirSync(savesDir) : []) {
+  rt.rt_restore_file(decodeURIComponent(f), fs.readFileSync(path.join(savesDir, f)));
+  restored++;
+}
+if (savesDir) console.log('restored', restored, 'saved files from', savesDir);
 rt.rt_start(exe, opt.trace ?? '');
 // --unpaced: release vsync waits immediately (throughput benchmark)
 if (opt.unpaced) {
@@ -139,6 +157,12 @@ if (opt.unpaced) {
 }
 if (opt.fps) {
   let last = 0;
+  // --shots: the last presented frame once per second as shot-SS (wall clock,
+  // to line up with tools/wine-timeline.sh)
+  if (opt.shots) {
+    let sec = 0;
+    setInterval(() => { sec++; if (lastPresent) dumpFrame(lastPresent, 'shot-' + String(sec).padStart(2, '0')); }, 1000).unref();
+  }
   setInterval(() => { console.log(((performance.now() - t0) / 1000).toFixed(2).padStart(7), 'fps', frames - last, 'busy', (100 * (loads.at(-1) ?? 0)).toFixed(0) + '%'); last = frames; }, 1000).unref();
 }
 // load: the share of each second spent running (the rest waits for the
@@ -193,6 +217,9 @@ if (opt.sample) {
     const waits = lines.slice(1).filter((l) => l.includes('wait') && !l.includes('exited Some')).map((l) => l.trim().split(':')[0].replace('thread ', '') + '=' + (/wait (\w+)/.exec(l)?.[1] ?? '?'));
     const key = 'running ' + running + ' | ' + waits.join(' ');
     samples.set(key, (samples.get(key) ?? 0) + 1);
+    // --samplelog: every sample with its time (find what a stretch waits for)
+    if (opt.samplelog) console.log(((performance.now() - t0) / 1000).toFixed(2).padStart(7), 'sample', key);
+    if (opt.samplelog === 'full') console.log(lines.join(String.fromCharCode(10)));
   }, Number(opt.sample)).unref();
 }
 function finish() {
