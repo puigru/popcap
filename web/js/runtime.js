@@ -16,7 +16,8 @@ export const TIER2_THRESHOLD = 5000;
 /// been running for a while: compiling it competes with game startup.
 export const TIER2_START_DELAY_MS = 20000;
 
-export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tier2 = true, sound = true, onLog, onPresent, onPersist, onExit }) {
+// gpu: Direct3D on the GPU (gpu3d.js), with onGpuFrame(w, h) for frames it presents
+export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tier2 = true, sound = true, gpu = null, gpuStats = false, onLog, onPresent, onGpuFrame, onPersist, onExit }) {
   const wasm = await init();
   const jobs = new Map();
   let worker = null;
@@ -64,6 +65,7 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
     {
       log: onLog,
       present: (w, h, ptr, pitch) => onPresent(wasm.memory.buffer, ptr, w, h, pitch),
+      gpu: gpu ? gpu.callbacks(() => wasm.memory.buffer, onGpuFrame, { stats: gpuStats }) : undefined,
       persist: onPersist,
       exit: onExit,
       tier2: (addr, idx, ll, ldExtra) => {

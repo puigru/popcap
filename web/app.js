@@ -3,6 +3,7 @@ import * as store from './js/store.js';
 import { downloadInstaller, sha256Hex } from './js/download.js';
 import { extractInstaller } from './js/extract.js';
 import { createPresenter } from './js/presenter.js';
+import { createGpu3d } from './js/gpu3d.js';
 import { bootGame, jspiSupported, INPUT } from './js/runtime.js';
 
 const $ = (s) => document.querySelector(s);
@@ -176,7 +177,17 @@ async function launch(bytes, entry, report) {
   if (entry.exe_sha256 && entry.exe_sha256 !== game.sha256) throw new Error('extracted game exe does not match the catalog checksum');
 
   const canvas = $('#screen');
-  const presenter = await createPresenter(canvas, { prefer: params.get('gfx') });
+  // Direct3D on the GPU (WebGL2), which then also presents. ?d3d=cpu keeps it
+  // on the CPU; ?d3d=gpu uses even a software WebGL2 renderer.
+  let gpu3d = null;
+  if (params.get('d3d') !== 'cpu') {
+    try {
+      gpu3d = createGpu3d(canvas, { force: params.get('d3d') === 'gpu' });
+    } catch (e) {
+      log('Direct3D on the GPU unavailable: ' + (e.message ?? e));
+    }
+  }
+  const presenter = gpu3d ?? await createPresenter(canvas, { prefer: params.get('gfx') });
   presenter.smooth = $('#smooth').checked;
   $('#smooth').onchange = () => (presenter.smooth = $('#smooth').checked);
   let frameW = 800, frameH = 600, presents = 0, shown = false, last = null;
@@ -197,6 +208,11 @@ async function launch(bytes, entry, report) {
   report('Starting ' + game.gameExe + '…');
   let running = true;
   const t0 = performance.now();
+  const framePresented = (w, h) => {
+    if (w !== frameW || h !== frameH) { frameW = w; frameH = h; fit(); }
+    presents++;
+    if (!shown) { shown = true; overlay(null); canvas.focus(); }
+  };
   const runtime = await bootGame({
     gameDir: game.gameDir,
     gameExe: game.gameExe,
@@ -205,6 +221,9 @@ async function launch(bytes, entry, report) {
     trace: params.get('trace') ?? '',
     tier2: params.get('tier2') !== '0',
     sound: params.get('audio') !== '0',
+    gpu: gpu3d,
+    gpuStats: params.has('gpustats'),
+    onGpuFrame: framePresented,
     onLog: (s) => {
       const line = ((performance.now() - t0) / 1000).toFixed(2).padStart(7) + ' ' + s;
       log(line);
@@ -212,10 +231,8 @@ async function launch(bytes, entry, report) {
     },
     onPresent: (buffer, ptr, w, h, pitch) => {
       last = { buffer, ptr, w, h, pitch };
-      if (w !== frameW || h !== frameH) { frameW = w; frameH = h; fit(); }
       presenter.present(buffer, ptr, w, h, pitch);
-      presents++;
-      if (!shown) { shown = true; overlay(null); canvas.focus(); }
+      framePresented(w, h);
     },
     onPersist: (path, data) => {
       if (/^image-/.test(path)) return;

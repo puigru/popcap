@@ -135,6 +135,42 @@ impl Host for WebHost {
             let _ = f.call2(&JsValue::NULL, &JsValue::from_str(path), &Uint8Array::from(data));
         }
     }
+    // GPU Direct3D: callbacks.gpu = { create(w, h), destroy(id), upload(id, w, h, ptr),
+    // read(id, w, h, ptr), draw(target, tex, statePtr, vertsPtr, n),
+    // clear(target, rectsPtr, n, argb, alpha), present(id, x, y, w, h) } (see web/js/gpu3d.js)
+    fn gpu_available(&self) -> bool {
+        glue(|g| get(&g.callbacks, "gpu")).is_object()
+    }
+    fn gpu_create(&mut self, w: u32, h: u32) -> u32 {
+        gpu_call("create", &[w.into(), h.into()]).as_f64().unwrap_or(0.0) as u32
+    }
+    fn gpu_destroy(&mut self, id: u32) {
+        gpu_call("destroy", &[id.into()]);
+    }
+    fn gpu_upload(&mut self, id: u32, w: u32, h: u32, rgba: u32) {
+        gpu_call("upload", &[id.into(), w.into(), h.into(), rgba.into()]);
+    }
+    fn gpu_read(&mut self, id: u32, w: u32, h: u32, rgba: u32) {
+        gpu_call("read", &[id.into(), w.into(), h.into(), rgba.into()]);
+    }
+    fn gpu_draw(&mut self, target: u32, tex: u32, state: u32, verts: u32, n: u32) {
+        gpu_call("draw", &[target.into(), tex.into(), state.into(), verts.into(), n.into()]);
+    }
+    fn gpu_clear(&mut self, target: u32, rects: u32, n: u32, argb: u32, alpha: bool) {
+        gpu_call("clear", &[target.into(), rects.into(), n.into(), argb.into(), alpha.into()]);
+    }
+    fn gpu_present(&mut self, id: u32, x: u32, y: u32, w: u32, h: u32) {
+        gpu_call("present", &[id.into(), x.into(), y.into(), w.into(), h.into()]);
+    }
+}
+
+/// Call method "name" of callbacks.gpu.
+fn gpu_call(name: &str, args: &[JsValue]) -> JsValue {
+    let gpu = glue(|g| get(&g.callbacks, "gpu"));
+    match get(&gpu, name).dyn_ref::<Function>() {
+        Some(f) => f.apply(&gpu, &args.iter().collect::<Array>()).unwrap_or(JsValue::UNDEFINED),
+        None => JsValue::UNDEFINED,
+    }
 }
 
 // --------------------------------------------------------------- exports ---
