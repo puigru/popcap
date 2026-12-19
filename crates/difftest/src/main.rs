@@ -282,8 +282,8 @@ fn g_flags(a: &mut CodeAssembler, r: &mut Rng) -> Result<(), IcedError> {
         2 => a.cmc(),
         3 => { a.lahf()?; a.xor(ah, 0x41)?; a.sahf() }
         4 => { a.pushfd()?; a.pop(r.pick(&R32)) }
-        // user mode cannot change IF; Unicorn runs at ring 0, so keep IF set
-        5 => { a.push((r.val() | 0x200) as i32)?; a.popfd() }
+        // user mode cannot change IF or IOPL; Unicorn runs at ring 0, so keep IF set and IOPL 0
+        5 => { a.push(((r.val() & !0x3000) | 0x200) as i32)?; a.popfd() }
         _ => { a.push(r.pick(&R32))?; a.pop(r.pick(&R32)) }
     }
 }

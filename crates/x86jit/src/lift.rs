@@ -950,6 +950,8 @@ fn lift_insn(b: &mut Builder, ins: &Instruction, cfg: &FunctionCfg) -> Option<Te
                 let s = b.bini(Shl, v, f.bit());
                 acc = b.bin(Or, acc, s);
             }
+            let extra = b.cpu_load(MemTy::I32, abi::CPU_EFLAGS_EXTRA);
+            let acc = b.bin(Or, acc, extra);
             if m == M::Pushf {
                 b.push16(acc);
             } else {
@@ -958,6 +960,13 @@ fn lift_insn(b: &mut Builder, ins: &Instruction, cfg: &FunctionCfg) -> Option<Te
         }
         M::Popfd | M::Popf => {
             let v = if m == M::Popf { b.pop16() } else { b.pop() };
+            // the 16-bit form only reaches NT
+            let mask = if m == M::Popf { 1 << 14 } else { abi::EFLAGS_EXTRA_MASK };
+            let old = b.cpu_load(MemTy::I32, abi::CPU_EFLAGS_EXTRA);
+            let keep = b.bini(And, old, !mask);
+            let new = b.bini(And, v, mask);
+            let extra = b.bin(Or, keep, new);
+            b.cpu_store(MemTy::I32, abi::CPU_EFLAGS_EXTRA, extra);
             for f in ALL_FLAGS {
                 let s = b.bini(ShrU, v, f.bit());
                 let x = b.bini(And, s, 1);

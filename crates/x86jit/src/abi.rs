@@ -19,6 +19,10 @@ pub const CPU_XMM: u32 = 0xA0;
 pub const CPU_MXCSR: u32 = 0x120;
 /// Countdown decremented on backward branches; when it reaches zero the code calls "yield".
 pub const CPU_BUDGET: u32 = 0x124;
+/// EFLAGS bits without a flag slot that popf/pushf keep: NT (14), AC (18)
+/// and ID (21).  Software toggles ID to detect CPUID.
+pub const CPU_EFLAGS_EXTRA: u32 = 0x128;
+pub const EFLAGS_EXTRA_MASK: u32 = (1 << 14) | (1 << 18) | (1 << 21);
 pub const CPU_STATE_SIZE: u32 = 0x200;
 
 pub fn reg_offset(r: u8) -> u32 {
