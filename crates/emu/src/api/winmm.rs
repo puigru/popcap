@@ -21,6 +21,46 @@ pub fn register(r: &mut Registry) {
     r.sync(M, "mixerGetNumDevs", 0, |_, _| Ret::V(0));
     r.sync(M, "PlaySoundA", 3, |_, _| Ret::V(0));
     r.sync(M, "waveOutGetNumDevs", 0, |_, _| Ret::V(0));
+    // no wave devices (sound goes through DirectSound): opening fails,
+    // housekeeping on a handle succeeds
+    r.sync(M, "waveInGetNumDevs", 0, |_, _| Ret::V(0));
+    for (name, n) in [("waveOutOpen", 6), ("waveInOpen", 6)] {
+        r.sync(M, name, n, |e, a| {
+            if a.get(0) != 0 {
+                e.g.w32(a.get(0), 0);
+            }
+            Ret::V(MMSYSERR_NODRIVER)
+        });
+    }
+    for (name, n) in [("waveOutGetDevCapsA", 3), ("waveOutGetDevCapsW", 3), ("waveInGetDevCapsA", 3), ("waveInGetDevCapsW", 3)] {
+        r.sync(M, name, n, |_, _| Ret::V(2)); // MMSYSERR_BADDEVICEID
+    }
+    for (name, n) in [
+        ("waveOutClose", 1),
+        ("waveOutReset", 1),
+        ("waveOutPause", 1),
+        ("waveOutRestart", 1),
+        ("waveOutPrepareHeader", 3),
+        ("waveOutUnprepareHeader", 3),
+        ("waveOutGetPosition", 3),
+        ("waveOutSetVolume", 2),
+        ("waveInClose", 1),
+        ("waveInReset", 1),
+        ("waveInStart", 1),
+        ("waveInStop", 1),
+        ("waveInPrepareHeader", 3),
+        ("waveInUnprepareHeader", 3),
+        ("waveInAddBuffer", 3),
+    ] {
+        r.sync(M, name, n, |_, _| Ret::V(0));
+    }
+    r.sync(M, "waveOutWrite", 3, |_, _| Ret::V(5)); // MMSYSERR_INVALHANDLE
+    r.sync(M, "waveOutGetVolume", 2, |e, a| {
+        if a.get(1) != 0 {
+            e.g.w32(a.get(1), 0xFFFF_FFFF);
+        }
+        Ret::V(0)
+    });
     mmio_register(r);
 }
 

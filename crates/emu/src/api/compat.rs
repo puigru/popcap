@@ -10,8 +10,6 @@ const K: &str = "KERNEL32.DLL";
 const U: &str = "USER32.DLL";
 const C: &str = "MSVCRT.DLL";
 const M: &str = "WINMM.DLL";
-const MMSYSERR_NOERROR: u32 = 0;
-const MMSYSERR_NODRIVER: u32 = 6;
 const MCIERR_DEVICE_NOT_INSTALLED: u32 = 0x100 + 50;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_PATH_NOT_FOUND: u32 = 3;
@@ -414,15 +412,7 @@ pub fn register(r: &mut Registry) {
         Ret::V(1)
     });
     // ----------------------------------------------------------------- winmm
-    r.sync(M, "waveOutGetVolume", 2, |e, a| {
-        if a.get(1) != 0 {
-            e.g.w32(a.get(1), 0xFFFF_FFFF);
-        }
-        Ret::V(MMSYSERR_NOERROR)
-    });
-    r.sync(M, "waveOutSetVolume", 2, |_, _| Ret::V(MMSYSERR_NOERROR));
-    r.sync(M, "waveOutOpen", 6, |_, _| Ret::V(MMSYSERR_NODRIVER));
-    r.sync(M, "waveOutGetDevCapsA", 3, |_, _| Ret::V(MMSYSERR_NODRIVER));
+    // (waveOut/waveIn: see winmm.rs)
     r.sync(M, "midiOutGetNumDevs", 0, |_, _| Ret::V(0));
     r.sync(M, "auxGetNumDevs", 0, |_, _| Ret::V(0));
     r.sync(M, "joyGetNumDevs", 0, |_, _| Ret::V(0));
