@@ -130,8 +130,10 @@ pub fn liveness(f: &Function) -> (BTreeMap<u32, Live>, BTreeMap<u32, Live>) {
     (live_in, live_out)
 }
 
-/// Remove SetReg/SetFlag whose value is overwritten or dead, then dead values.
+/// Fold and narrow values, remove SetReg/SetFlag whose value is overwritten
+/// or dead, then dead values.
 pub fn optimize(f: &mut Function) {
+    simplify(f);
     let (_, live_out) = liveness(f);
     let exits: BTreeMap<u32, Live> = f.blocks.iter().map(|(&a, b)| (a, exit_live(&b.term, f))).collect();
     for (a, b) in f.blocks.iter_mut() {
@@ -236,3 +238,152 @@ pub fn dce(f: &mut Function) {
         }
     }
 }
+
+/// Constant folding, and narrowing of 64-bit arithmetic whose result is only
+/// used truncated: wrap(op64(extend a, extend b)) is op32(a, b) for the
+/// operations whose low half depends only on the low halves (an imul whose
+/// flags are dead, for example). Division is not folded (it may trap).
+/// Guest memory accesses at "base + small constant" take the constant as
+/// their offset (a wasm load's immediate): they differ from x86 only when
+/// the sum wraps past 4 GB, which no Win32 address near a pointer does.
+pub fn simplify(f: &mut Function) {
+    use crate::ir::{BinOp::*, CvtOp, Ty};
+    #[derive(Clone, Copy)]
+    enum K {
+        C32(u32),
+        C64(u64),
+        Ext(V),
+        Wide(BinOp, V, V),
+        /// x + a small positive constant
+        AddC(V, u32),
+        Other,
+    }
+    const MAX_DISP: u32 = 0x1_0000;
+    fn fold32(op: BinOp, x: u32, y: u32) -> Option<u32> {
+        let (sx, sy) = (x as i32, y as i32);
+        Some(match op {
+            Add => x.wrapping_add(y),
+            Sub => x.wrapping_sub(y),
+            Mul => x.wrapping_mul(y),
+            And => x & y,
+            Or => x | y,
+            Xor => x ^ y,
+            Shl => x << (y & 31),
+            ShrU => x >> (y & 31),
+            ShrS => (sx >> (y & 31)) as u32,
+            Rotl => x.rotate_left(y & 31),
+            Rotr => x.rotate_right(y & 31),
+            Eq => (x == y) as u32,
+            Ne => (x != y) as u32,
+            LtS => (sx < sy) as u32,
+            LtU => (x < y) as u32,
+            LeS => (sx <= sy) as u32,
+            LeU => (x <= y) as u32,
+            GtS => (sx > sy) as u32,
+            GtU => (x > y) as u32,
+            GeS => (sx >= sy) as u32,
+            GeU => (x >= y) as u32,
+            DivS | DivU | RemS | RemU => return None,
+        })
+    }
+    fn fold64(op: BinOp, x: u64, y: u64) -> Option<u64> {
+        let (sx, sy) = (x as i64, y as i64);
+        Some(match op {
+            Add => x.wrapping_add(y),
+            Sub => x.wrapping_sub(y),
+            Mul => x.wrapping_mul(y),
+            And => x & y,
+            Or => x | y,
+            Xor => x ^ y,
+            Shl => x << (y & 63),
+            ShrU => x >> (y & 63),
+            ShrS => (sx >> (y & 63)) as u64,
+            Rotl => x.rotate_left((y & 63) as u32),
+            Rotr => x.rotate_right((y & 63) as u32),
+            Eq => (x == y) as u64,
+            Ne => (x != y) as u64,
+            LtS => (sx < sy) as u64,
+            LtU => (x < y) as u64,
+            LeS => (sx <= sy) as u64,
+            LeU => (x <= y) as u64,
+            GtS => (sx > sy) as u64,
+            GtU => (x > y) as u64,
+            GeS => (sx >= sy) as u64,
+            GeU => (x >= y) as u64,
+            DivS | DivU | RemS | RemU => return None,
+        })
+    }
+    let n = f.types.len();
+    // twice: folds feed folds in blocks visited earlier
+    for _ in 0..2 {
+        let mut k = vec![K::Other; n];
+        for b in f.blocks.values() {
+            for i in &b.insts {
+                match *i {
+                    Inst::I32(d, c) => k[d.0 as usize] = K::C32(c),
+                    Inst::I64(d, c) => k[d.0 as usize] = K::C64(c),
+                    Inst::Cvt(d, CvtOp::ExtendS | CvtOp::ExtendU, a) => k[d.0 as usize] = K::Ext(a),
+                    Inst::Bin64(d, op, a, b) => k[d.0 as usize] = K::Wide(op, a, b),
+                    Inst::Bin(d, Add, a, b) => {
+                        let (x, kc) = match (k[a.0 as usize], k[b.0 as usize]) {
+                            (_, K::C32(c)) if c < MAX_DISP => (a, c),
+                            (K::C32(c), _) if c < MAX_DISP => (b, c),
+                            _ => continue,
+                        };
+                        // fold a chain of displacements
+                        k[d.0 as usize] = match k[x.0 as usize] {
+                            K::AddC(y, c0) if c0 + kc < MAX_DISP => K::AddC(y, c0 + kc),
+                            _ => K::AddC(x, kc),
+                        };
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let types = &f.types;
+        let c = |v: V| k[v.0 as usize];
+        for b in f.blocks.values_mut() {
+            for i in b.insts.iter_mut() {
+                let new = match *i {
+                    Inst::Bin(d, op, x, y) => match (c(x), c(y)) {
+                        (K::C32(x), K::C32(y)) => fold32(op, x, y).map(|r| Inst::I32(d, r)),
+                        _ => None,
+                    },
+                    Inst::Bin64(d, op, x, y) => match (c(x), c(y)) {
+                        (K::C64(x), K::C64(y)) => fold64(op, x, y).map(|r| if types[d.0 as usize] == Ty::I32 { Inst::I32(d, r as u32) } else { Inst::I64(d, r) }),
+                        _ => None,
+                    },
+                    Inst::Cvt(d, CvtOp::Wrap, m) => match c(m) {
+                        K::C64(x) => Some(Inst::I32(d, x as u32)),
+                        K::Wide(op @ (Mul | Add | Sub | And | Or | Xor), p, q) => match (c(p), c(q)) {
+                            (K::Ext(a), K::Ext(b)) => Some(Inst::Bin(d, op, a, b)),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    Inst::Cvt(d, CvtOp::ExtendS, a) => match c(a) {
+                        K::C32(x) => Some(Inst::I64(d, x as i32 as i64 as u64)),
+                        _ => None,
+                    },
+                    Inst::Cvt(d, CvtOp::ExtendU, a) => match c(a) {
+                        K::C32(x) => Some(Inst::I64(d, x as u64)),
+                        _ => None,
+                    },
+                    Inst::Load(d, ty, Space::Guest, a, off) => match c(a) {
+                        K::AddC(x, kc) => Some(Inst::Load(d, ty, Space::Guest, x, off.wrapping_add(kc))),
+                        _ => None,
+                    },
+                    Inst::Store(ty, Space::Guest, a, off, val) => match c(a) {
+                        K::AddC(x, kc) => Some(Inst::Store(ty, Space::Guest, x, off.wrapping_add(kc), val)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(new) = new {
+                    *i = new;
+                }
+            }
+        }
+    }
+}
+
