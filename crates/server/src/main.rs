@@ -73,6 +73,11 @@ async fn main() {
         .route("/ia/{item}/{*file}", get(proxy))
         .with_state(app)
         .fallback_service(ServeDir::new(&root).precompressed_gzip())
+        // app files change with every update: browsers revalidate them (a 304
+        // when unchanged) instead of guessing a lifetime from Last-Modified,
+        // which mixed old and new modules after an update; proxied installers
+        // keep their own lifetime
+        .layer(SetResponseHeaderLayer::if_not_present(http::header::CACHE_CONTROL, HeaderValue::from_static("no-cache")))
         .layer(isolate("cross-origin-opener-policy", "same-origin"))
         .layer(isolate("cross-origin-embedder-policy", "require-corp"))
         .layer(isolate("cross-origin-resource-policy", "same-origin"));
