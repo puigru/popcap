@@ -805,6 +805,25 @@ fn register_more(r: &mut Registry) {
     // no version resources are reported (callers fall back to defaults)
     // -------------------------------------------------------- OLE / automation
     r.sync("OLE32.DLL", "RegisterDragDrop", 2, |_, _| Ret::V(0));
+    // no URL monikers: callers (Flash.ocx loading a movie) see the failure
+    r.sync("OLE32.DLL", "CreateBindCtx", 2, |e, a| {
+        if a.get(1) != 0 {
+            e.g.w32(a.get(1), 0);
+        }
+        Ret::V(0x8007_000E) // E_OUTOFMEMORY
+    });
+    r.sync("URLMON.DLL", "CreateURLMoniker", 3, |e, a| {
+        if a.get(2) != 0 {
+            e.g.w32(a.get(2), 0);
+        }
+        Ret::V(0x8004_01E4) // MK_E_SYNTAX
+    });
+    r.sync("URLMON.DLL", "CreateURLMonikerEx", 4, |e, a| {
+        if a.get(2) != 0 {
+            e.g.w32(a.get(2), 0);
+        }
+        Ret::V(0x8004_01E4)
+    });
     r.sync("OLE32.DLL", "RevokeDragDrop", 1, |_, _| Ret::V(0));
     r.sync("OLEAUT32.DLL", "VariantInit", 1, |e, a| {
         e.g.fill(a.get(0), 16, 0);
