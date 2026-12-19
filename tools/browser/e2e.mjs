@@ -31,6 +31,13 @@ const shot = async (name) => { await page.screenshot({ path: out + '/' + name + 
 const canvasShot = async (name) => { const c = await page.$('#screen'); await c.screenshot({ path: out + '/' + name + '.png' }); console.log(stamp(), 'canvas screenshot', name); };
 
 await page.goto(opt.url ?? 'http://localhost:8080/', { waitUntil: 'networkidle0' });
+// --cpuprofile=FILE: a CPU profile of the page from here to the end (node tools/profsum.mjs FILE)
+const cdp = opt.cpuprofile ? await page.target().createCDPSession() : null;
+if (cdp) {
+  await cdp.send('Profiler.enable');
+  await cdp.send('Profiler.setSamplingInterval', { interval: 1000 });
+  await cdp.send('Profiler.start');
+}
 await page.waitForSelector('.card');
 await shot('01-library');
 
@@ -89,6 +96,7 @@ const stats = await page.evaluate(() => window.popcap?.runtime?.stats());
 console.log(stamp(), 'status:', status);
 console.log(stats);
 fs.writeFileSync(out + '/console.log', logLines.join('\n'));
+if (cdp) fs.writeFileSync(opt.cpuprofile, JSON.stringify((await cdp.send('Profiler.stop')).profile));
 fs.writeFileSync(out + '/game.log', await page.evaluate(() => document.querySelector('#log').textContent));
 await shot(String(n).padStart(2, '0') + '-final');
 await browser.close();
