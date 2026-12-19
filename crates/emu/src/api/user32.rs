@@ -574,6 +574,11 @@ pub fn register(r: &mut Registry) {
                 w.visible = true;
             }
         }
+        // SWP_SHOWWINDOW on the first top-level window activates it (SDL
+        // creates its window hidden and shows it this way)
+        if flags & 0x40 != 0 {
+            activate_if_first(e, a.get(0));
+        }
         Ret::V(1)
     });
     r.sync(U, "GetWindowRect", 2, |e, a| {
@@ -650,7 +655,10 @@ pub fn register(r: &mut Registry) {
     });
     r.sync(U, "GetActiveWindow", 0, |e, _| Ret::V(e.user.active));
     r.sync(U, "GetForegroundWindow", 0, |e, _| Ret::V(e.user.active));
-    r.sync(U, "SetForegroundWindow", 1, |_, _| Ret::V(1));
+    r.sync(U, "SetForegroundWindow", 1, |e, a| {
+        activate_if_first(e, a.get(0));
+        Ret::V(1)
+    });
     r.sync(U, "SetCapture", 1, |e, a| {
         let old = e.user.capture;
         e.user.capture = a.get(0);
@@ -759,7 +767,16 @@ pub fn register(r: &mut Registry) {
         e.g.w32(a.get(0) + 4, (y + wy) as u32);
         Ret::V(1)
     });
-    r.sync(U, "SetCursorPos", 2, |_, _| Ret::V(1));
+    // warping moves the cursor and, as on Windows, produces a mouse move
+    // the cursor never leaves the game window: no WM_MOUSELEAVE to schedule
+    r.sync(U, "TrackMouseEvent", 1, |_, _| Ret::V(1));
+    r.sync(U, "SetCursorPos", 2, |e, a| {
+        let Some((hwnd, wx, wy)) = e.user.main_window().map(|w| (w.hwnd, w.x, w.y)) else { return Ret::V(1) };
+        let (x, y) = (a.i(0) - wx, a.i(1) - wy);
+        e.user.cursor = (x, y);
+        post(e, hwnd, WM_MOUSEMOVE, 0, lparam_xy(x, y));
+        Ret::V(1)
+    });
     r.sync(U, "ClipCursor", 1, |_, _| Ret::V(1));
     r.sync(U, "GetAsyncKeyState", 1, |e, a| Ret::V(if e.user.keys[(a.get(0) & 0xFF) as usize] { 0x8000 } else { 0 }));
     r.sync(U, "GetKeyState", 1, |e, a| Ret::V(if e.user.keys[(a.get(0) & 0xFF) as usize] { 0xFFFF_8000 } else { 0 }));
