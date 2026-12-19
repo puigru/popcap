@@ -8,7 +8,7 @@ use x86jit::abi;
 use crate::api::{self, ApiDef, ApiFn, Ret};
 use crate::fasthash::FastMap;
 use crate::host::Host;
-use crate::mem::{Guest, Heap, Vm, GUEST_SIZE, THUNK_BASE};
+use crate::mem::{Guest, Heap, Vm, GUEST_SIZE, THUNK_BASE, THUNK_END};
 use crate::pe::Module;
 use crate::thread::Thread;
 use crate::vfs::Vfs;
@@ -221,7 +221,7 @@ impl Emu {
         vm.regions.insert(0, (MISC_BASE, 0));
         vm.reserve(MISC_BASE, NATIVE_BASE - MISC_BASE, 4).unwrap();
         vm.reserve(NATIVE_BASE, MISC_END - NATIVE_BASE, 0x20).unwrap();
-        vm.reserve(THUNK_BASE, GUEST_SIZE - THUNK_BASE, 0x20).unwrap();
+        vm.reserve(THUNK_BASE, THUNK_END - THUNK_BASE, 0x20).unwrap();
         let e = Emu {
             g,
             vm,
@@ -297,7 +297,10 @@ impl Emu {
     }
 
     pub fn alloc(&mut self, size: u32) -> u32 {
-        self.heap.alloc(&self.g, &mut self.vm, size, true).expect("guest heap exhausted")
+        match self.heap.alloc(&self.g, &mut self.vm, size, true) {
+            Some(a) => a,
+            None => panic!("guest heap exhausted: {size} bytes wanted, {} MiB in use, {} MiB reserved", self.heap.bytes_in_use >> 20, self.vm.reserved_bytes() >> 20),
+        }
     }
 
     pub fn alloc_cstr(&mut self, s: &str) -> u32 {
@@ -921,15 +924,16 @@ struct GuestCode<'a> {
 
 impl x86jit::CodeSource for GuestCode<'_> {
     fn read(&self, addr: u32, buf: &mut [u8]) -> usize {
-        if addr >= THUNK_BASE || addr as u64 + 1 > GUEST_SIZE as u64 {
+        if (THUNK_BASE..THUNK_END).contains(&addr) || addr as u64 + 1 > GUEST_SIZE as u64 {
             return 0;
         }
-        let n = buf.len().min((THUNK_BASE - addr) as usize);
+        let end = if addr < THUNK_BASE { THUNK_BASE } else { GUEST_SIZE };
+        let n = buf.len().min((end - addr) as usize);
         self.emu.g.read(addr, &mut buf[..n]);
         n
     }
     fn is_code(&self, addr: u32) -> bool {
-        addr < THUNK_BASE && self.emu.is_executable(addr)
+        !(THUNK_BASE..THUNK_END).contains(&addr) && addr < GUEST_SIZE && self.emu.is_executable(addr)
     }
     fn region(&self, addr: u32) -> u32 {
         for m in &self.emu.modules {

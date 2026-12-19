@@ -4,14 +4,18 @@
 
 use std::collections::BTreeMap;
 
-pub const GUEST_SIZE: u32 = 0x4000_0000; // 1 GiB
+/// Nearly 2 GiB, the user address space of a Windows process (hi-res modes need more
+/// than 1 GiB; a wasm32 allocation must stay below 2^31 bytes).
+pub const GUEST_SIZE: u32 = 0x7FFF_0000;
 pub const PAGE: u32 = 0x1000;
 pub const GRANULARITY: u32 = 0x1_0000;
-/// VirtualAlloc / heap arena.
+/// VirtualAlloc / heap arena (around the thunk area, which stays where the
+/// sentinel return addresses of x86jit::abi are).
 pub const VM_LOW: u32 = 0x0100_0000;
-pub const VM_HIGH: u32 = 0x3E00_0000;
+pub const VM_HIGH: u32 = 0x7FF0_0000;
 /// API thunks, COM vtables and sentinels.
 pub const THUNK_BASE: u32 = 0x3F00_0000;
+pub const THUNK_END: u32 = 0x4000_0000;
 
 pub struct Guest {
     pub base: *mut u8,
@@ -19,8 +23,20 @@ pub struct Guest {
 }
 
 impl Guest {
-    /// Allocate a zeroed, 64 KiB aligned region from the host allocator.
+    /// A zeroed, 64 KiB aligned region (on wasm never freed: a page runs one process).
     pub fn allocate(size: u32) -> Guest {
+        // wasm: fresh pages straight from memory.grow are zero and untouched,
+        // so only what the game uses becomes resident (the allocator would
+        // zero-fill, committing all of it)
+        #[cfg(target_arch = "wasm32")]
+        {
+            const WASM_PAGE: usize = 0x1_0000;
+            let pages = (size as usize).div_ceil(WASM_PAGE);
+            let old = core::arch::wasm32::memory_grow(0, pages);
+            assert!(old != usize::MAX, "cannot allocate {size:#x} bytes of guest memory");
+            return Guest { base: (old * WASM_PAGE) as *mut u8, size };
+        }
+        #[allow(unreachable_code)]
         let layout = std::alloc::Layout::from_size_align(size as usize, 0x10000).unwrap();
         let base = unsafe { std::alloc::alloc_zeroed(layout) };
         assert!(!base.is_null(), "cannot allocate {size:#x} bytes of guest memory");
@@ -157,6 +173,11 @@ impl Vm {
         false
     }
     /// Reserve at a fixed address (fails on overlap) or anywhere (addr == 0).
+    /// Bytes of address space reserved (images, heaps, VirtualAlloc).
+    pub fn reserved_bytes(&self) -> u64 {
+        self.regions.values().map(|&(s, _)| s as u64).sum()
+    }
+
     pub fn reserve(&mut self, addr: u32, size: u32, protect: u32) -> Option<u32> {
         let size = size.div_ceil(PAGE) * PAGE;
         if addr != 0 {
