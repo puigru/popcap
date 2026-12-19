@@ -3,6 +3,7 @@
 // runtime (run-node.mjs, LLVM tier 2 with a compile cache), both for the same
 // time without input. One JSON line per game.
 //   node tools/native-compare.mjs [--seconds=45] [--only=Zuma] > reports/native.jsonl
+// --baseline=reports/native-X.jsonl reuses that report's Wine numbers (runtime only).
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -43,17 +44,23 @@ function ourFps(dir, exe, secs) {
 }
 
 const seen = new Set();
+const baseline = opt.baseline ? new Map(fs.readFileSync(opt.baseline, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).map((e) => [e.game, e])) : null;
 for (const e of catalog) {
   const dir = path.join(games, e.game_dir);
   if (seen.has(e.game_dir) || !fs.existsSync(path.join(dir, e.game_exe))) continue;
   seen.add(e.game_dir);
   if (opt.only && !e.game_dir.toLowerCase().includes(opt.only.toLowerCase())) continue;
-  // a short first run creates the game's registry key, then 3D goes off
-  wineFps(dir, e.game_exe, 12);
-  no3d();
-  const native = wineFps(dir, e.game_exe, seconds);
+  let native;
+  if (baseline) {
+    if (!baseline.has(e.game_dir)) continue;
+    native = baseline.get(e.game_dir).nativeFps;
+  } else {
+    // a short first run creates the game's registry key, then 3D goes off
+    wineFps(dir, e.game_exe, 12);
+    no3d();
+    native = wineFps(dir, e.game_exe, seconds);
+  }
   const ours = ourFps(dir, e.game_exe, seconds);
   console.log(JSON.stringify({ game: e.game_dir, exe: e.game_exe, nativeFps: native, fps: ours?.fps ?? null, busy: ours?.busy ?? null,
     ratio: native && ours ? Number((ours.fps / native).toFixed(2)) : null }));
 }
-
