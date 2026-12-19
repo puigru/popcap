@@ -136,6 +136,18 @@ impl Host for WebHost {
         let r = f.call1(&JsValue::NULL, &JsValue::from_str(key)).ok()?;
         r.dyn_ref::<Uint8Array>().map(|a| a.to_vec())
     }
+    fn code_cache_get(&mut self, key: &str) -> Option<Vec<u8>> {
+        let cb = glue(|g| get(&g.callbacks, "codeGet"));
+        let f = cb.dyn_ref::<Function>()?;
+        let r = f.call1(&JsValue::NULL, &JsValue::from_str(key)).ok()?;
+        r.dyn_ref::<Uint8Array>().map(|a| a.to_vec())
+    }
+    fn code_cache_put(&mut self, key: &str, data: &[u8]) {
+        let cb = glue(|g| get(&g.callbacks, "codePut"));
+        if let Some(f) = cb.dyn_ref::<Function>() {
+            let _ = f.call2(&JsValue::NULL, &JsValue::from_str(key), &Uint8Array::from(data));
+        }
+    }
     fn install_tier2_function(&mut self, wasm: &[u8], memory_base: u32, stack_top: u32) -> Result<u32, String> {
         let f = instantiate_tier2(wasm, memory_base, stack_top)?;
         WebHost.add_to_table(&f)
@@ -602,8 +614,9 @@ pub fn rt_stats() -> String {
             format!("\ncodes: {}", c.join(" "))
         };
         format!(
-            "functions compiled: {}, guest instructions: {}, wasm: {} KiB, compile time: {:.0} ms, API calls: {}, heap: {} KiB\ntier 2 (LLVM): {} requested, {} installed ({} cached at first compile), {} failed, {:.0} ms compiling\ntop APIs: {}{}",
+            "functions compiled: {} ({} from the code cache), guest instructions: {}, wasm: {} KiB, compile time: {:.0} ms, API calls: {}, heap: {} KiB\ntier 2 (LLVM): {} requested, {} installed ({} cached at first compile), {} failed, {:.0} ms compiling\ntop APIs: {}{}",
             s.functions,
+            s.code_cache_hits,
             s.guest_insns,
             s.wasm_bytes / 1024,
             s.compile_ms,
@@ -676,6 +689,13 @@ pub fn rt_frame() {
         }
     });
     schedule(0.0);
+}
+
+/// Version of the tier-1 code cache entries this build makes (the recompiler's
+/// source hash): embeddings keep one cache per game executable and version.
+#[wasm_bindgen]
+pub fn rt_code_cache_version() -> String {
+    x86jit::SOURCE_HASH.to_string()
 }
 
 /// Slice length (ms) while several threads are ready (default 3; tuning knob).

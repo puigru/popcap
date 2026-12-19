@@ -49,7 +49,6 @@ pub struct Emu {
     lookup_cache: Box<[u32]>,
     /// per-function hot counters for tiering up (see x86jit::Options::tier_counter)
     tier_counters: Box<[u32]>,
-    tier_next: usize,
     /// tier 2 enabled (the embedding has a compiler) when > 0: the trigger count
     pub tier2_threshold: u32,
     /// functions that reached tier 2 in earlier sessions: their (cached)
@@ -130,6 +129,8 @@ pub struct Stats {
     pub tier2_eager: u64,
     pub tier2_failed: u64,
     pub tier2_ms: f64,
+    /// tier-1 translations reused from the code cache (no lift, no emit)
+    pub code_cache_hits: u64,
 }
 
 /// Small fixed allocations (PEB, process parameters, strings) live here.
@@ -137,8 +138,79 @@ pub const MISC_BASE: u32 = 0x0001_0000;
 pub const MISC_END: u32 = 0x0010_0000;
 /// One executable page for native x86 API stubs (see api::native_stub).
 pub const NATIVE_BASE: u32 = MISC_END - 0x1000;
-/// Hot counter slots (functions that can tier up).
+/// Hot counter slots (functions that can tier up). A function's slot follows
+/// from its address, so its code does not depend on the compile order and can
+/// be cached; functions sharing a slot only tier up a little earlier.
 const TIER_SLOTS: usize = 1 << 16;
+
+fn tier_slot(addr: u32) -> usize {
+    (addr.wrapping_mul(0x9E37_79B1) >> 16) as usize & (TIER_SLOTS - 1)
+}
+
+/// A tier-1 translation in the code cache: the wasm module plus what the
+/// runtime records about a translation, and the guest bytes it was made from
+/// (ranges and their hash) to check it still applies.
+struct CachedCode {
+    code_hash: u64,
+    deps: Vec<(u32, u32)>,
+    ranges: Vec<(u32, u32)>,
+    flag_return: Vec<u32>,
+    guest_insns: u32,
+    wasm: Vec<u8>,
+}
+
+impl CachedCode {
+    const MAGIC: u32 = 0x3143_5843; // "CXC1"
+
+    fn encode(&self) -> Vec<u8> {
+        let mut o = Vec::with_capacity(self.wasm.len() + 64 + 8 * (self.deps.len() + self.ranges.len()));
+        let u32s = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_le_bytes());
+        u32s(&mut o, Self::MAGIC);
+        o.extend_from_slice(&self.code_hash.to_le_bytes());
+        u32s(&mut o, self.guest_insns);
+        for list in [&self.deps, &self.ranges] {
+            u32s(&mut o, list.len() as u32);
+            for &(s, e) in list.iter() {
+                u32s(&mut o, s);
+                u32s(&mut o, e);
+            }
+        }
+        u32s(&mut o, self.flag_return.len() as u32);
+        for &t in &self.flag_return {
+            u32s(&mut o, t);
+        }
+        u32s(&mut o, self.wasm.len() as u32);
+        o.extend_from_slice(&self.wasm);
+        o
+    }
+
+    fn decode(b: &[u8]) -> Option<CachedCode> {
+        let mut at = 0usize;
+        let mut u32 = || -> Option<u32> {
+            let v = u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?);
+            at += 4;
+            Some(v)
+        };
+        if u32()? != Self::MAGIC {
+            return None;
+        }
+        let code_hash = u32()? as u64 | (u32()? as u64) << 32;
+        let guest_insns = u32()?;
+        let mut lists = [Vec::new(), Vec::new()];
+        for list in &mut lists {
+            let n = u32()? as usize;
+            for _ in 0..n {
+                list.push((u32()?, u32()?));
+            }
+        }
+        let n = u32()? as usize;
+        let flag_return = (0..n).map(|_| u32()).collect::<Option<Vec<_>>>()?;
+        let n = u32()? as usize;
+        let [deps, ranges] = lists;
+        let wasm = b.get(at..at + n)?.to_vec();
+        Some(CachedCode { code_hash, deps, ranges, flag_return, guest_insns, wasm })
+    }
+}
 
 impl Emu {
     pub fn new(host: Box<dyn Host>, vfs: Vfs) -> Emu {
@@ -158,7 +230,6 @@ impl Emu {
             code: HashMap::new(),
             lookup_cache: vec![0u32; 2 * x86jit::wasm::LOOKUP_CACHE_ENTRIES as usize].into_boxed_slice(),
             tier_counters: vec![0u32; TIER_SLOTS].into_boxed_slice(),
-            tier_next: 0,
             tier2_threshold: 0,
             tier2_eager: HashSet::new(),
             tier2_pending: HashMap::new(),
@@ -444,24 +515,45 @@ impl Emu {
             inline: !self.trace_api.contains("noinline"),
         };
         // hot counter for tiering up (not for self-modifying code or traced runs)
-        if self.tier2_threshold > 0 && opts.smc_bitmap.is_none() && !opts.trace_blocks && self.tier_next < TIER_SLOTS && !self.tier2_done.contains(&addr) {
-            self.tier_counters[self.tier_next] = self.tier2_threshold;
-            opts.tier_counter = Some(&self.tier_counters[self.tier_next] as *const u32 as usize as u32);
-            self.tier_next += 1;
+        if self.tier2_threshold > 0 && opts.smc_bitmap.is_none() && !opts.trace_blocks && !self.tier2_done.contains(&addr) {
+            let slot = tier_slot(addr);
+            self.tier_counters[slot] = self.tier2_threshold;
+            opts.tier_counter = Some(&self.tier_counters[slot] as *const u32 as usize as u32);
         }
         // a function that ran in tier 2 in earlier sessions starts there when
         // its module is cached (no tier-1 compile; long first calls run optimized)
         if self.tier2_threshold > 0 && opts.smc_bitmap.is_none() && !opts.trace_blocks && self.tier2_eager.contains(&addr) {
-            if let Some((idx, f)) = self.install_cached_tier2(addr) {
-                self.code.insert(addr, idx);
-                self.tier2_done.insert(addr);
-                self.note_translation(addr, &f);
+            if self.install_cached_tier2(addr) {
                 self.stats.compile_ms += self.host.now_ms() - t0;
-                return Ok(idx);
+                return Ok(self.code[&addr]);
             }
         }
-        let src = GuestCode { emu: self };
+        // the code cache: the same function, compile options and recompiler
+        // build, made from the same guest bytes, in an earlier session
+        let cache_key = (!opts.trace_blocks).then(|| {
+            let fp = x86jit::hash_bytes(x86jit::hash_bytes(x86jit::HASH_SEED, x86jit::SOURCE_HASH.as_bytes()), format!("{opts:?}").as_bytes());
+            format!("{addr:08x}-{fp:016x}")
+        });
+        if let Some(key) = &cache_key {
+            if let Some(c) = self.host.code_cache_get(key).as_deref().and_then(CachedCode::decode) {
+                if c.code_hash == self.hash_guest_ranges(&c.deps) {
+                    let idx = self.host.install_function(&c.wasm)?;
+                    self.code.insert(addr, idx);
+                    self.stats.wasm_bytes += c.wasm.len() as u64;
+                    self.stats.code_cache_hits += 1;
+                    self.note_ranges(addr, c.ranges, &c.flag_return, c.guest_insns);
+                    if self.tier2_threshold > 0 && opts.smc_bitmap.is_none() && self.tier2_eager.contains(&addr) {
+                        self.request_tier2(addr);
+                    }
+                    self.stats.compile_ms += self.host.now_ms() - t0;
+                    return Ok(idx);
+                }
+            }
+        }
+        let guest = GuestCode { emu: self };
+        let src = x86jit::RecordingSource::new(&guest);
         let (wasm, f) = x86jit::compile_wasm(&src, addr, &opts)?;
+        let deps = src.ranges();
         if self.trace_api.contains("codes") {
             for c in x86jit::instruction_forms(&GuestCode { emu: self }, addr, 6000) {
                 *self.stats.codes.entry(c).or_default() += 1;
@@ -470,6 +562,17 @@ impl Emu {
         let idx = self.host.install_function(&wasm)?;
         self.code.insert(addr, idx);
         self.stats.wasm_bytes += wasm.len() as u64;
+        if let Some(key) = &cache_key {
+            let c = CachedCode {
+                code_hash: self.hash_guest_ranges(&deps),
+                deps,
+                ranges: Self::translation_ranges(&f),
+                flag_return: x86jit::opt::flag_return_targets(&f).into_iter().collect(),
+                guest_insns: f.guest_insns() as u32,
+                wasm,
+            };
+            self.host.code_cache_put(key, &c.encode());
+        }
         self.note_translation(addr, &f);
         if self.tier2_threshold > 0 && opts.smc_bitmap.is_none() && self.tier2_eager.contains(&addr) {
             self.request_tier2(addr);
@@ -480,14 +583,43 @@ impl Emu {
 
     /// Code pages, ranges and flag-return bookkeeping of a new translation.
     fn note_translation(&mut self, addr: u32, f: &x86jit::Function) {
-        // guest code this translation depends on (its own blocks and inlined callees)
-        let ranges: Vec<(u32, u32)> = f
+        let flag_return: Vec<u32> = x86jit::opt::flag_return_targets(f).into_iter().collect();
+        self.note_ranges(addr, Self::translation_ranges(f), &flag_return, f.guest_insns() as u32);
+    }
+
+    /// Guest code a translation stands for (its own blocks and inlined callees).
+    fn translation_ranges(f: &x86jit::Function) -> Vec<(u32, u32)> {
+        f
             .blocks
             .values()
             .filter(|b| b.addr < x86jit::inline::INLINE_BASE)
             .map(|b| (b.addr, b.end))
             .chain(f.inlined_ranges.iter().copied())
-            .collect();
+            .collect()
+    }
+
+    /// Hash of the guest bytes in these ranges (code cache validation).
+    fn hash_guest_ranges(&self, ranges: &[(u32, u32)]) -> u64 {
+        let src = GuestCode { emu: self };
+        let mut h = x86jit::HASH_SEED;
+        let mut buf = [0u8; 256];
+        for &(s, e) in ranges {
+            h = x86jit::hash_bytes(h, &s.to_le_bytes());
+            let mut a = s;
+            while a < e {
+                let n = ((e - a) as usize).min(buf.len());
+                let got = x86jit::CodeSource::read(&src, a, &mut buf[..n]);
+                h = x86jit::hash_bytes(h, &buf[..got]);
+                if got < n {
+                    break;
+                }
+                a += n as u32;
+            }
+        }
+        h
+    }
+
+    fn note_ranges(&mut self, addr: u32, ranges: Vec<(u32, u32)>, flag_return: &[u32], guest_insns: u32) {
         for &(s, e) in &ranges {
             for p in (s >> 12)..=((e.max(s + 1) - 1) >> 12) {
                 if let Some(x) = self.code_pages.get_mut(p as usize) {
@@ -496,7 +628,7 @@ impl Emu {
             }
         }
         self.fn_ranges.insert(addr, ranges);
-        for t in x86jit::opt::flag_return_targets(&f) {
+        for &t in flag_return {
             if self.flag_return.insert(t) {
                 // already translated without storing flags at "ret": translate again
                 if self.code.remove(&t).is_some() {
@@ -506,7 +638,7 @@ impl Emu {
             }
         }
         self.stats.functions += 1;
-        self.stats.guest_insns += f.guest_insns() as u64;
+        self.stats.guest_insns += guest_insns as u64;
     }
 
     /// Translation options for a tier-2 compile of "addr".
@@ -524,13 +656,16 @@ impl Emu {
         }
     }
 
-    /// The LLVM module of "addr", its cache key and the translated function.
-    fn tier2_ir(&self, addr: u32) -> Option<(String, String, x86jit::Function)> {
+    /// The LLVM module of "addr", its cache key, the translated function and
+    /// the guest bytes it was made from (see RecordingSource).
+    fn tier2_ir(&self, addr: u32) -> Option<(String, String, x86jit::Function, Vec<(u32, u32)>)> {
         let opts = self.tier2_options(addr);
-        let f = x86jit::translate(&GuestCode { emu: self }, addr, &opts).ok()?;
+        let guest = GuestCode { emu: self };
+        let src = x86jit::RecordingSource::new(&guest);
+        let f = x86jit::translate(&src, addr, &opts).ok()?;
         let name = format!("x86_{addr:08x}");
         let ll = x86jit::llvm::emit_module(&[(name.as_str(), &f)], &opts);
-        Some((x86jit::llvm::module_key(&ll), ll, f))
+        Some((x86jit::llvm::module_key(&ll), ll, f, src.ranges()))
     }
 
     /// A private linear-memory region for a tier-2 module's data and stack.
@@ -545,27 +680,63 @@ impl Emu {
     }
 
     /// Install the cached tier-2 module of "addr" into a new table slot.
-    fn install_cached_tier2(&mut self, addr: u32) -> Option<(u32, x86jit::Function)> {
-        let (key, _, f) = self.tier2_ir(addr)?;
-        let wasm = self.host.tier2_lookup(&key)?;
+    /// Its module key comes from the code cache when the guest bytes it was
+    /// made from are unchanged (no translation at all), else from translating.
+    fn install_cached_tier2(&mut self, addr: u32) -> bool {
+        let fp = x86jit::hash_bytes(x86jit::hash_bytes(x86jit::HASH_SEED, x86jit::SOURCE_HASH.as_bytes()), format!("{:?}", self.tier2_options(addr)).as_bytes());
+        let rec_key = format!("t2-{addr:08x}-{fp:016x}");
+        let rec = self.host.code_cache_get(&rec_key).as_deref().and_then(CachedCode::decode).filter(|c| c.code_hash == self.hash_guest_ranges(&c.deps));
+        let (key, rec, fresh) = match rec {
+            Some(c) => (String::from_utf8_lossy(&c.wasm).into_owned(), c, false),
+            None => {
+                let (key, _, f, deps) = match self.tier2_ir(addr) {
+                    Some(t) => t,
+                    None => return false,
+                };
+                let c = CachedCode {
+                    code_hash: self.hash_guest_ranges(&deps),
+                    deps,
+                    ranges: Self::translation_ranges(&f),
+                    flag_return: x86jit::opt::flag_return_targets(&f).into_iter().collect(),
+                    guest_insns: f.guest_insns() as u32,
+                    wasm: key.clone().into_bytes(),
+                };
+                (key, c, true)
+            }
+        };
+        let Some(wasm) = self.host.tier2_lookup(&key) else { return false };
         if !Self::tier2_fits(&wasm) {
-            return None;
+            return false;
         }
         let (base, top) = Self::tier2_region();
         match self.host.install_tier2_function(&wasm, base, top) {
             Ok(idx) => {
                 self.stats.tier2_installed += 1;
                 self.stats.tier2_eager += 1;
-                Some((idx, f))
+                if fresh {
+                    self.host.code_cache_put(&rec_key, &rec.encode());
+                } else {
+                    self.stats.code_cache_hits += 1;
+                }
+                self.code.insert(addr, idx);
+                self.tier2_done.insert(addr);
+                self.note_ranges(addr, rec.ranges, &rec.flag_return, rec.guest_insns);
+                true
             }
             Err(e) => {
                 self.log(&format!("tier 2: cached module of {addr:#x} not installed: {e}"));
-                None
+                false
             }
         }
     }
 
-    /// Debug switch: trace "noopt" disables the IR optimizer everywhere,
+    /// A hot counter reached zero in the function at "addr": request its tier-2
+    /// compile and re-arm the counter (another function may share the slot).
+    pub fn tier_up(&mut self, addr: u32) {
+        self.tier_counters[tier_slot(addr)] = self.tier2_threshold.max(1);
+        self.request_tier2(addr);
+    }
+
     /// Tier 2: a hot function asks to be recompiled through LLVM.  The IR is
     /// produced here (same translation options as tier 1) and handed to the
     /// embedding, which compiles it in the background.
@@ -579,7 +750,7 @@ impl Emu {
             self.tier2_done.insert(addr);
             return;
         }
-        let Some((key, ll, _)) = self.tier2_ir(addr) else { return };
+        let Some((key, ll, _, _)) = self.tier2_ir(addr) else { return };
         if self.host.tier2_compile(addr, idx, &key, &ll) {
             self.tier2_pending.insert(addr, idx);
             self.stats.tier2_requested += 1;

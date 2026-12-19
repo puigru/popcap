@@ -26,6 +26,13 @@ pub trait Host {
     fn tier2_lookup(&mut self, _key: &str) -> Option<Vec<u8>> {
         None
     }
+    /// Tier-1 code cache (translations from earlier sessions, see
+    /// Emu::compile): the entry stored under "key", if at hand right now.
+    fn code_cache_get(&mut self, _key: &str) -> Option<Vec<u8>> {
+        None
+    }
+    /// Keep a tier-1 code cache entry for later sessions.
+    fn code_cache_put(&mut self, _key: &str, _data: &[u8]) {}
     /// Instantiate a tier-2 module like replace_function, but into a new table slot.
     fn install_tier2_function(&mut self, _wasm: &[u8], _memory_base: u32, _stack_top: u32) -> Result<u32, String> {
         Err("tier 2 not supported by this host".into())

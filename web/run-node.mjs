@@ -100,6 +100,9 @@ rt.rt_init(suspenders, {
     cacheHits++;
     return new Uint8Array(fs.readFileSync(file));
   },
+  // tier-1 code cache (translations from earlier sessions), see codeBundle below
+  codeGet: (key) => codeCache.get(key) ?? null,
+  codePut: (key, data) => { codeCache.set(key, data.slice()); codeDirty = true; },
 });
 rt.rt_new_process(path.basename(dir));
 if (opt.quantum) rt.rt_set_shared_quantum(Number(opt.quantum));
@@ -109,6 +112,30 @@ const exeHash = crypto.createHash('sha256').update(fs.readFileSync(path.join(dir
 const hotFile = cacheDir && path.join(cacheDir, 'hot-' + exeHash + '.json');
 const hot = new Set(hotFile && fs.existsSync(hotFile) && !opt.cold ? JSON.parse(fs.readFileSync(hotFile)) : []);
 const hotBefore = hot.size;
+// tier-1 code cache: one bundle per executable and recompiler build next to
+// the tier-2 modules (--nocodecache: compile everything again)
+const codeBundle = cacheDir && !opt.nocodecache && path.join(cacheDir, 'code1-' + exeHash + '-' + rt.rt_code_cache_version() + '.bin');
+const codeCache = codeBundle && fs.existsSync(codeBundle) ? readBundle(fs.readFileSync(codeBundle)) : new Map();
+let codeDirty = false;
+function readBundle(buf) {
+  const m = new Map();
+  for (let at = 0; at + 6 <= buf.length;) {
+    const kl = buf.readUInt16LE(at); const key = buf.toString('latin1', at + 2, at + 2 + kl); at += 2 + kl;
+    const n = buf.readUInt32LE(at); at += 4;
+    m.set(key, new Uint8Array(buf.buffer, buf.byteOffset + at, n)); at += n;
+  }
+  return m;
+}
+function writeBundle(file, m) {
+  const parts = [];
+  for (const [k, v] of m) {
+    const h = Buffer.alloc(6 + k.length);
+    h.writeUInt16LE(k.length, 0); h.write(k, 2, 'latin1'); h.writeUInt32LE(v.length, 2 + k.length);
+    parts.push(h, v);
+  }
+  fs.writeFileSync(file + '.tmp', Buffer.concat(parts));
+  fs.renameSync(file + '.tmp', file);
+}
 if (tier2 > 0) rt.rt_enable_tier2(tier2, Uint32Array.from(hot));
 // audio: pull 20 ms of mixed output every 20 ms (like the browser's audio
 // clock); --wav=FILE keeps it for inspection
@@ -232,6 +259,7 @@ function finish() {
   if (opt.wav) writeWav(opt.wav);
   if (tier2) console.log('tier 2 cache hits:', cacheHits);
   if (hotFile && hot.size !== hotBefore) fs.writeFileSync(hotFile, JSON.stringify([...hot]));
+  if (codeBundle && codeDirty) writeBundle(codeBundle, codeCache);
   console.log(rt.rt_stats());
   if ((opt.trace ?? '').includes('threads')) console.log(rt.rt_threads());
   if (opt.sample) for (const [k, v] of [...samples].sort((a, b) => b[1] - a[1]).slice(0, 12)) console.log(String(v).padStart(5), k);

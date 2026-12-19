@@ -88,3 +88,37 @@ export async function loadSaves(gameDir) {
   ]);
   return keys.map((k, i) => [k[1], values[i]]);
 }
+
+// ------------------------------------------------------------ code cache ---
+// Tier-1 translations from earlier sessions (see Emu::compile), one record
+// per function in the "tier2" store under "code1:<game>:<exe>:<build>:<key>".
+
+const codePrefix = (gameDir, exe) => 'code1:' + gameDir + ':' + exe + ':';
+
+/// The entries of this game's executable made by recompiler build "version"
+/// (key -> bytes); entries of other builds are deleted.
+export async function loadCodeCache(gameDir, exe, version) {
+  const game = codePrefix(gameDir, exe);
+  const keep = game + version + ':';
+  await tx('readwrite', (s) => {
+    const req = s.openKeyCursor(IDBKeyRange.bound(game, game + '\uffff'));
+    req.onsuccess = () => {
+      const c = req.result;
+      if (!c) return;
+      if (!String(c.key).startsWith(keep)) s.delete(c.key);
+      c.continue();
+    };
+  }, 'tier2');
+  const range = IDBKeyRange.bound(keep, keep + '\uffff');
+  const [keys, values] = await Promise.all([
+    tx('readonly', (s) => s.getAllKeys(range), 'tier2'),
+    tx('readonly', (s) => s.getAll(range), 'tier2'),
+  ]);
+  return new Map(keys.map((k, i) => [String(k).slice(keep.length), values[i]]));
+}
+
+/// Store new entries ([key, bytes] pairs) in one transaction.
+export function putCodeCache(gameDir, exe, version, entries) {
+  const p = codePrefix(gameDir, exe) + version + ':';
+  return tx('readwrite', (s) => { for (const [k, v] of entries) s.put(v, p + k); }, 'tier2');
+}

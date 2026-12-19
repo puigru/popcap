@@ -2,7 +2,7 @@
 // recompiler that emits wasm modules at run time.  Guest threads run as
 // WebAssembly.promising calls and block through JSPI (WebAssembly.Suspending).
 import init, * as rt from '../pkg/popcap_web.js';
-import { getTier2, putTier2 } from './store.js';
+import { getTier2, putTier2, loadCodeCache, putCodeCache } from './store.js';
 import { createAudio } from './audio.js';
 
 export function jspiSupported() {
@@ -23,6 +23,18 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
   let worker = null;
   let seq = 0;
   const counters = { cached: 0, compiled: 0 };
+  // tier-1 code cache: translations of earlier sessions (loaded before the
+  // game starts, since lookups are synchronous); new ones are written in batches
+  const codeVersion = rt.rt_code_cache_version();
+  const codeCache = await loadCodeCache(gameDir, gameExe, codeVersion).catch(() => new Map());
+  let codeNew = [];
+  const flushCode = () => {
+    if (!codeNew.length) return;
+    putCodeCache(gameDir, gameExe, codeVersion, codeNew).catch(() => {});
+    codeNew = [];
+  };
+  setInterval(flushCode, 5000);
+  addEventListener('pagehide', flushCode);
   // functions that reached tier 2 in earlier sessions (address -> module key)
   // and their cached modules, preloaded so they install synchronously
   const hotKey = 'hot2:' + gameDir + ':' + gameExe;
@@ -89,6 +101,12 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
         const m = preloaded.get(key);
         if (m) counters.cached++;
         return m ?? null;
+      },
+      codeGet: (key) => codeCache.get(key) ?? null,
+      codePut: (key, data) => {
+        const copy = data.slice();
+        codeCache.set(key, copy);
+        codeNew.push([key, copy]);
       },
     },
   );

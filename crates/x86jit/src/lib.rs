@@ -27,6 +27,62 @@ pub use abi::*;
 pub use cfg::{discover, CodeSource, FunctionCfg};
 pub use ir::Function;
 
+/// Hash of this crate's sources (build.rs): cached translations carry it.
+pub const SOURCE_HASH: &str = env!("X86JIT_SOURCE_HASH");
+
+/// 64-bit FNV-1a, continued from "h" (start with [HASH_SEED]).
+pub fn hash_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+pub const HASH_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// A code source that records which guest bytes a translation read: the
+/// translation depends on exactly these (its blocks, jump tables, inlined
+/// callees, the entries of callees checked for flag reads), so a cached copy
+/// is valid while they are unchanged.
+pub struct RecordingSource<'a> {
+    pub inner: &'a dyn CodeSource,
+    reads: std::cell::RefCell<Vec<(u32, u32)>>,
+}
+
+impl<'a> RecordingSource<'a> {
+    pub fn new(inner: &'a dyn CodeSource) -> Self {
+        RecordingSource { inner, reads: Default::default() }
+    }
+    /// The bytes read, as sorted, merged [start, end) ranges.
+    pub fn ranges(&self) -> Vec<(u32, u32)> {
+        let mut r = self.reads.borrow().clone();
+        r.sort_unstable();
+        let mut out: Vec<(u32, u32)> = Vec::with_capacity(r.len());
+        for (s, e) in r {
+            match out.last_mut() {
+                Some(last) if s <= last.1 => last.1 = last.1.max(e),
+                _ => out.push((s, e)),
+            }
+        }
+        out
+    }
+}
+
+impl CodeSource for RecordingSource<'_> {
+    fn read(&self, addr: u32, buf: &mut [u8]) -> usize {
+        let n = self.inner.read(addr, buf);
+        if n > 0 {
+            self.reads.borrow_mut().push((addr, addr.saturating_add(n as u32)));
+        }
+        n
+    }
+    fn is_code(&self, addr: u32) -> bool {
+        self.inner.is_code(addr)
+    }
+    fn region(&self, addr: u32) -> u32 {
+        self.inner.region(addr)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Options {
     /// Offset added to every guest address to reach the host linear memory.

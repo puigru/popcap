@@ -208,7 +208,7 @@ pub fn helper(cpu: u32, id: i32, a: u32, b: u32) -> u32 {
             e.smc_write(a, end) as u32
         }),
         h::TIER_UP => with(|e| {
-            e.request_tier2(a);
+            e.tier_up(a);
             0
         }),
         other => with(|e| {
