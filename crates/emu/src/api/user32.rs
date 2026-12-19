@@ -779,7 +779,7 @@ pub fn register(r: &mut Registry) {
     r.sync(U, "DrawTextA", 5, |_, _| Ret::V(16));
     r.sync(U, "DrawTextExA", 6, |_, _| Ret::V(16));
     r.sync(U, "GetSystemMetrics", 1, |e, a| {
-        let (sw, sh) = e.user.screen;
+        let (sw, sh) = display(e);
         Ret::V(match a.get(0) {
             0 | 16 | 78 => sw,
             1 | 17 | 79 => sh,
@@ -795,7 +795,7 @@ pub fn register(r: &mut Registry) {
     });
     r.sync(U, "SystemParametersInfoA", 4, |e, a| {
         if a.get(0) == 0x30 && a.get(2) != 0 {
-            let (sw, sh) = e.user.screen;
+            let (sw, sh) = display(e);
             write_rect(e, a.get(2), 0, 0, sw as i32, sh as i32 - 40);
         } else if a.get(2) != 0 && matches!(a.get(0), 0x10 | 0x2000 | 0x3A | 0x2C) {
             e.g.w32(a.get(2), 0);
@@ -863,7 +863,11 @@ pub fn register(r: &mut Registry) {
         let sizes: Vec<(u32, u32)> = display_modes(e).into_iter().rev().collect();
         let modes: Vec<(u32, u32, u32)> = [32, 16].iter().flat_map(|&bpp| sizes.iter().map(move |&(w, h)| (w, h, bpp))).collect();
         let i = a.get(1);
-        let m = if i == 0xFFFF_FFFF || i == 0xFFFF_FFFE { Some(modes[0]) } else { modes.get(i as usize).copied() };
+        let current = || {
+            let (w, h) = display(e);
+            (w, h, if e.dd.fullscreen && e.dd.mode.2 == 16 { 16 } else { 32 })
+        };
+        let m = if i == 0xFFFF_FFFF || i == 0xFFFF_FFFE { Some(current()) } else { modes.get(i as usize).copied() };
         let Some((w, h, bpp)) = m else { return Ret::V(0) };
         let p = a.get(2);
         e.g.fill(p + 32, 124, 0);
@@ -916,6 +920,16 @@ pub fn register(r: &mut Registry) {
     });
 }
 
+/// The screen as the game sees it: the display mode a fullscreen game
+/// switched to (as on Windows, the screen metrics follow it), else the desktop.
+pub fn display(e: &Emu) -> (u32, u32) {
+    if e.dd.fullscreen && e.dd.mode.0 != 0 {
+        (e.dd.mode.0, e.dd.mode.1)
+    } else {
+        e.user.screen
+    }
+}
+
 /// Display modes a game can switch to, smallest first: the common sizes
 /// that fit on the desktop (640x480 to 1024x768 always), and the desktop.
 pub fn display_modes(e: &Emu) -> Vec<(u32, u32)> {
@@ -934,7 +948,7 @@ pub fn display_modes(e: &Emu) -> Vec<(u32, u32)> {
 
 fn window_rect(e: &Emu, h: u32) -> (i32, i32, i32, i32) {
     if h == DESKTOP || h == 0 {
-        let (sw, sh) = e.user.screen;
+        let (sw, sh) = display(e);
         return (0, 0, sw as i32, sh as i32);
     }
     e.user.windows.get(&h).map_or((0, 0, 0, 0), |w| (w.x, w.y, w.w, w.h))
@@ -1091,7 +1105,7 @@ async fn set_window_pos(a: Args) -> Ret {
         // MINMAXINFO { ptReserved, ptMaxSize, ptMaxPosition, ptMinTrackSize, ptMaxTrackSize }
         let mmi = with(|e| {
             let p = e.alloc(40);
-            let (sw, sh) = e.user.screen;
+            let (sw, sh) = display(e);
             for (i, v) in [0, 0, sw, sh, 0, 0, 0, 0, sw + 16, sh + 16].iter().enumerate() {
                 e.g.w32(p + 4 * i as u32, *v);
             }

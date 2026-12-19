@@ -885,8 +885,8 @@ pub fn register(r: &mut Registry) {
     });
     r.sync(G, "GetDeviceCaps", 2, |e, a| {
         Ret::V(match a.get(1) {
-            8 => e.user.screen.0,
-            10 => e.user.screen.1,
+            8 => super::user32::display(e).0,
+            10 => super::user32::display(e).1,
             12 => 32,
             14 => 1,
             24 => u32::MAX, // NUMCOLORS: more than 256

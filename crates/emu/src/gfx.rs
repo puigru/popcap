@@ -205,7 +205,10 @@ fn dd7_vtable_base(e: &mut Emu) -> u32 {
                 Ret::V(DD_OK)
             }),
             ("Initialize", 2, ok),
-            ("RestoreDisplayMode", 1, ok),
+            ("RestoreDisplayMode", 1, |e, _| {
+                e.dd.mode = (0, 0, 0);
+                Ret::V(DD_OK)
+            }),
             ("SetCooperativeLevel", 3, |e, a| {
                 e.dd.hwnd = a.get(1);
                 e.dd.coop = a.get(2);
@@ -323,11 +326,7 @@ fn dd1_vtable(e: &mut Emu) -> u32 {
 }
 
 fn display_size(e: &Emu) -> (u32, u32) {
-    if e.dd.fullscreen && e.dd.mode.0 != 0 {
-        (e.dd.mode.0, e.dd.mode.1)
-    } else {
-        e.user.screen
-    }
+    crate::api::user32::display(e)
 }
 
 /// DDPIXELFORMAT for 4 (X8R8G8B8) or 2 (R5G6B5) bytes per pixel.
