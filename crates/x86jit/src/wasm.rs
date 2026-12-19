@@ -256,6 +256,11 @@ impl<'a> Emitter<'a> {
         self.out.push(i);
     }
     fn get(&mut self, v: V) {
+        // constants are materialized at each use (no local traffic)
+        if let Some(c) = self.consts[v.0 as usize] {
+            self.e(I::I32Const(c as i32));
+            return;
+        }
         let l = self.local_of[v.0 as usize];
         self.e(I::LocalGet(l));
     }
@@ -553,10 +558,8 @@ impl<'a> Emitter<'a> {
 
     fn inst(&mut self, inst: &Inst) {
         match inst {
-            Inst::I32(d, c) => {
-                self.e(I::I32Const(*c as i32));
-                self.set(*d);
-            }
+            // read back by get() as an i32.const
+            Inst::I32(..) => {}
             Inst::I64(d, c) => {
                 self.e(I::I64Const(*c as i64));
                 self.set(*d);
