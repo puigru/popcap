@@ -75,6 +75,12 @@ fn main() {
             if args.iter().any(|a| a == "--wat") {
                 println!("{}", wasmprinter::print_bytes(&wasm).expect("print wasm"));
             }
+            // --ll=FILE: the tier-2 LLVM module (clang-18 $(x86jit::llvm::CLANG_ARGS) FILE)
+            if let Some(path) = args.iter().find_map(|a| a.strip_prefix("--ll=")) {
+                let name = format!("x86_{addr:08x}");
+                std::fs::write(path, x86jit::llvm::emit_module(&[(&name, &f)], &opts)).expect("write .ll");
+                println!("LLVM IR written to {path}; clang args: {}", x86jit::llvm::CLANG_ARGS.join(" "));
+            }
             if let Some(sel) = args.iter().find_map(|a| a.strip_prefix("--ir")) {
                 let only = sel.strip_prefix('=').map(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16).expect("hex block address"));
                 for (a, b) in &f.blocks {
