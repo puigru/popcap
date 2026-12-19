@@ -101,6 +101,22 @@ pub fn load(e: &mut Emu, text: &str) {
             entry.insert(f[1].to_string(), (f[2].parse().unwrap_or(3), data));
         }
     }
+    clear_crash_markers(e);
+}
+
+/// PopCap games set HKCU\Software\PopCap\<game>\InProgress at start and clear
+/// it when they exit, and treat a set marker as a crash in the previous
+/// session: they then turn off 3D and hi-res. In the browser a session ends
+/// when the tab closes, without a clean exit, so the marker is cleared when the
+/// saved registry is restored.
+fn clear_crash_markers(e: &mut Emu) {
+    for (k, vals) in e.registry.iter_mut() {
+        if k.starts_with("hkey_current_user\\software\\popcap\\") {
+            if let Some((_, data)) = vals.get_mut("inprogress") {
+                data.iter_mut().for_each(|b| *b = 0);
+            }
+        }
+    }
 }
 
 fn query_value(e: &mut Emu, a: &super::Args, wide: bool) -> Ret {
