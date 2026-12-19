@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use iced_x86::{ConditionCode, FlowControl, Instruction, MemorySize, Mnemonic as M, OpKind, Register};
 
 use crate::abi::{self, helper, Flag, ALL_FLAGS};
-use crate::cfg::{FunctionCfg, Intrinsic};
+use crate::cfg::{FunctionCfg, Intrinsic, LongOp};
 use crate::ir::*;
 
 mod simd;
@@ -907,6 +907,112 @@ fn unimplemented(b: &mut Builder, addr: u32) -> Term {
     Term::Return(e)
 }
 
+/// A call to one of MSVC's 64-bit helpers (cfg::LongOp), lifted inline with
+/// the helper's register results: EDX:EAX, EBX:ECX for the remainder of
+/// _alldvrm/_aulldvrm, ECX = the second argument's low dword after _allmul,
+/// CL masked to 5 bits by the shifts for counts 32..63. Registers the helpers
+/// leave undefined keep their values. Division by zero raises #DE like div;
+/// a signed quotient of i64::MIN / -1 wraps as in the CRT.
+fn lift_long(b: &mut Builder, op: LongOp, ip: u32) {
+    use BinOp::*;
+    let join = |b: &mut Builder, lo: V, hi: V| {
+        let l = b.cvt(CvtOp::ExtendU, lo);
+        let h = b.cvt(CvtOp::ExtendU, hi);
+        let k = b.c64(32);
+        let hs = b.bin64(Shl, h, k);
+        b.bin64(Or, hs, l)
+    };
+    let split = |b: &mut Builder, v: V| {
+        let lo = b.cvt(CvtOp::Wrap, v);
+        let k = b.c64(32);
+        let s = b.bin64(ShrU, v, k);
+        (lo, b.cvt(CvtOp::Wrap, s))
+    };
+    if matches!(op, LongOp::Shl | LongOp::Shr | LongOp::UShr) {
+        let (eax, edx, ecx) = (b.reg(EAX), b.reg(EDX), b.reg(ECX));
+        let x = join(b, eax, edx);
+        let cl = b.bini(And, ecx, 0xFF);
+        let c64 = b.c(64);
+        let small = b.bin(LtU, cl, c64);
+        // counts of 64 and more: zero, or the sign for the arithmetic shift
+        let k63 = b.c(63);
+        let n = b.select(Ty::I32, small, cl, k63);
+        let n64 = b.cvt(CvtOp::ExtendU, n);
+        let r = match op {
+            LongOp::Shl => b.bin64(Shl, x, n64),
+            LongOp::Shr => b.bin64(ShrS, x, n64),
+            _ => b.bin64(ShrU, x, n64),
+        };
+        let r = if op == LongOp::Shr {
+            r
+        } else {
+            let z = b.c64(0);
+            b.select(Ty::I64, small, r, z)
+        };
+        let (lo, hi) = split(b, r);
+        b.set_reg(EAX, lo);
+        b.set_reg(EDX, hi);
+        let c32 = b.c(32);
+        let big = b.bin(GeU, cl, c32);
+        let masked = b.bin(And, small, big);
+        let low5 = b.bini(And, ecx, 0xFFFF_FF1F);
+        let ecx2 = b.select(Ty::I32, masked, low5, ecx);
+        b.set_reg(ECX, ecx2);
+        return;
+    }
+    let sp = b.reg(ESP);
+    let word = |b: &mut Builder, k: u32| {
+        let a = if k == 0 { sp } else { b.bini(Add, sp, k) };
+        b.gload(32, a)
+    };
+    let (alo, ahi, dlo, dhi) = (word(b, 0), word(b, 4), word(b, 8), word(b, 12));
+    let a = join(b, alo, ahi);
+    let d = join(b, dlo, dhi);
+    if op == LongOp::Mul {
+        let r = b.bin64(Mul, a, d);
+        let (lo, hi) = split(b, r);
+        b.set_reg(EAX, lo);
+        b.set_reg(EDX, hi);
+        b.set_reg(ECX, dlo);
+    } else {
+        let z = b.c64(0);
+        let zero = b.bin64(Eq, d, z);
+        b.fflush();
+        b.vflush();
+        b.insts.push(Inst::Guard(zero, helper::DIV_ERROR, ip));
+        let signed = matches!(op, LongOp::Div | LongOp::Rem | LongOp::DivRem);
+        let m1 = b.c64(u64::MAX);
+        let minus1 = if signed { b.bin64(Eq, d, m1) } else { b.c(0) };
+        // a divisor that cannot trap in wasm (0 was guarded, -1 is special)
+        let one = b.c64(1);
+        let unsafe_ = b.bin(Or, zero, minus1);
+        let safe = b.select(Ty::I64, unsafe_, one, d);
+        let (q, r) = if signed {
+            let q = b.bin64(DivS, a, safe);
+            let neg = b.bin64(Sub, z, a);
+            let q = b.select(Ty::I64, minus1, neg, q);
+            let r = b.bin64(RemS, a, safe);
+            let r = b.select(Ty::I64, minus1, z, r);
+            (q, r)
+        } else {
+            (b.bin64(DivU, a, safe), b.bin64(RemU, a, safe))
+        };
+        let result = if matches!(op, LongOp::Rem | LongOp::URem) { r } else { q };
+        let (lo, hi) = split(b, result);
+        b.set_reg(EAX, lo);
+        b.set_reg(EDX, hi);
+        if matches!(op, LongOp::DivRem | LongOp::UDivRem) {
+            let (rlo, rhi) = split(b, r);
+            b.set_reg(ECX, rlo);
+            b.set_reg(EBX, rhi);
+        }
+    }
+    // "ret 16": the arguments are popped
+    let nsp = b.bini(Add, sp, 16);
+    b.set_reg(ESP, nsp);
+}
+
+
 /// Lift one instruction.  Returns a terminator if the instruction ends the block.
 fn lift_insn(b: &mut Builder, ins: &Instruction, cfg: &FunctionCfg) -> Option<Term> {
     // MMX / SSE / SSE2
@@ -1659,6 +1765,10 @@ fn lift_insn(b: &mut Builder, ins: &Instruction, cfg: &FunctionCfg) -> Option<Te
                     let hi = b.cvt(CvtOp::Wrap, s);
                     b.set_reg(EAX, lo);
                     b.set_reg(EDX, hi);
+                    return None;
+                }
+                Some(&Intrinsic::Long(op)) => {
+                    lift_long(b, op, ins.ip32());
                     return None;
                 }
                 None => {}

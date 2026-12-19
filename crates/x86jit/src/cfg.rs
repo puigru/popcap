@@ -47,11 +47,50 @@ pub enum Intrinsic {
     Ftol2Sse(u32),
     /// MSVC 6 _ftol: ST0 -> EDX:EAX, truncated
     Ftol,
+    /// MSVC's 64-bit arithmetic helpers (_allmul, _alldiv, _allshl, ...)
+    Long(LongOp),
+}
+
+/// The operation of a 64-bit CRT helper. Mul, the divisions and remainders
+/// take two 64-bit stack arguments (stdcall, "ret 16"); the shifts shift
+/// EDX:EAX by CL. The *Rem variants of division (_alldvrm, _aulldvrm) also
+/// return the remainder in EBX:ECX.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LongOp {
+    Mul,
+    Div,
+    UDiv,
+    Rem,
+    URem,
+    DivRem,
+    UDivRem,
+    Shl,
+    Shr,
+    UShr,
+}
+
+/// The helpers as the CRTs of MSVC 6 to 2008 compile them (identical across
+/// the PopCap games; found by running candidates against i64 arithmetic).
+pub const LONG_HELPERS: [(LongOp, &str); 10] = [
+    (LongOp::Mul, "8b4424088b4c24100bc88b4c240c75098b442404f7e1c2100053f7e18bd88b442408f764241403d88b442408f7e103d35bc21000"),
+    (LongOp::Div, "57565333ff8b4424140bc07d14478b542410f7d8f7da83d80089442414895424108b44241c0bc07d14478b542418f7d8f7da83d8008944241c895424180bc075188b4c24188b44241433d2f7f18bd88b442410f7f18bd3eb418bd88b4c24188b5424148b442410d1ebd1d9d1ead1d80bdb75f4f7f18bf0f764241c8bc88b442418f7e603d1720e3b542414770872073b44241076014e33d28bc64f7507f7daf7d883da005b5e5fc21000"),
+    (LongOp::DivRem, "57565533ff33ed8b4424140bc07d1547458b542410f7d8f7da83d80089442414895424108b44241c0bc07d14478b542418f7d8f7da83d8008944241c895424180bc075288b4c24188b44241433d2f7f18bd88b442410f7f18bf08bc3f76424188bc88bc6f764241803d1eb478bd88b4c24188b5424148b442410d1ebd1d9d1ead1d80bdb75f4f7f18bf0f764241c8bc88b442418f7e603d1720e3b5424147708720f3b44241076094e2b4424181b54241c33db2b4424101b5424144d7907f7daf7d883da008bca8bd38bd98bc88bc64f7507f7daf7d883da005d5e5fc21000"),
+    (LongOp::Rem, "535733ff8b4424100bc07d14478b54240cf7d8f7da83d800894424108954240c8b4424180bc07d138b542414f7d8f7da83d80089442418895424140bc0751b8b4c24148b44241033d2f7f18b44240cf7f18bc233d24f794eeb538bd88b4c24148b5424108b44240cd1ebd1d9d1ead1d80bdb75f4f7f18bc8f764241891f764241403d1720e3b5424107708720e3b44240c76082b4424141b5424182b44240c1b5424104f7907f7daf7d883da005f5bc21000"),
+    (LongOp::UDiv, "53568b4424180bc075188b4c24148b44241033d2f7f18bd88b44240cf7f18bd3eb418bc88b5c24148b5424108b44240cd1e9d1dbd1ead1d80bc975f4f7f38bf0f76424188bc88b442414f7e603d1720e3b542410770872073b44240c76014e33d28bc65e5bc21000"),
+    (LongOp::UDivRem, "568b4424140bc075288b4c24108b44240c33d2f7f18bd88b442408f7f18bf08bc3f76424108bc88bc6f764241003d1eb478bc88b5c24108b54240c8b442408d1e9d1dbd1ead1d80bc975f4f7f38bf0f76424148bc88b442410f7e603d1720e3b54240c7708720f3b44240876094e2b4424101b54241433db2b4424081b54240cf7daf7d883da008bca8bd38bd98bc88bc65ec21000"),
+    (LongOp::URem, "538b4424140bc075188b4c24108b44240c33d2f7f18b442408f7f18bc233d2eb508bc88b5c24108b54240c8b442408d1e9d1dbd1ead1d80bc975f4f7f38bc8f764241491f764241003d1720e3b54240c7708720e3b44240876082b4424101b5424142b4424081b54240cf7daf7d883da005bc21000"),
+    (LongOp::Shl, "80f940731580f92073060fa5c2d3e0c38bd033c080e11fd3e2c333c033d2c3"),
+    (LongOp::Shr, "80f940731680f92073060fadd0d3fac38bc2c1fa1f80e11fd3f8c3c1fa1f8bc2c3"),
+    (LongOp::UShr, "80f940731580f92073060fadd0d3eac38bc233d280e11fd3e8c333c033d2c3"),
+];
+
+pub fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
 }
 
 /// Which intrinsic (if any) is the code at "addr"?
 fn intrinsic_at(src: &dyn CodeSource, addr: u32) -> Option<Intrinsic> {
-    let mut b = [0u8; 39];
+    let mut b = [0u8; 224];
     let n = src.read(addr, &mut b);
     const SSE_TAIL: [u8; 19] = [0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08, 0x83, 0xE4, 0xF8, 0xDD, 0x1C, 0x24, 0xF2, 0x0F, 0x2C, 0x04, 0x24, 0xC9, 0xC3];
     // cmp dword [flag], 0; je _ftol2; push ebp; ...; fstp qword [esp]; cvttsd2si eax, [esp]; leave; ret
@@ -62,7 +101,13 @@ fn intrinsic_at(src: &dyn CodeSource, addr: u32) -> Option<Intrinsic> {
         0x55, 0x8B, 0xEC, 0x83, 0xC4, 0xF4, 0x9B, 0xD9, 0x7D, 0xFE, 0x9B, 0x66, 0x8B, 0x45, 0xFE, 0x80, 0xCC, 0x0C, 0x66, 0x89, 0x45, 0xFC, 0xD9, 0x6D, 0xFC,
         0xDF, 0x7D, 0xF4, 0xD9, 0x6D, 0xFE, 0x8B, 0x45, 0xF4, 0x8B, 0x55, 0xF8, 0xC9, 0xC3,
     ];
-    (n == 39 && b == FTOL).then_some(Intrinsic::Ftol)
+    if n >= 39 && b[..39] == FTOL {
+        return Some(Intrinsic::Ftol);
+    }
+    thread_local! {
+        static HELPERS: Vec<(LongOp, Vec<u8>)> = LONG_HELPERS.iter().map(|(op, h)| (*op, unhex(h))).collect();
+    }
+    HELPERS.with(|hs| hs.iter().find(|(_, sig)| n >= sig.len() && b[..sig.len()] == sig[..]).map(|(op, _)| Intrinsic::Long(*op)))
 }
 
 const MAX_INSN_LEN: usize = 15;
