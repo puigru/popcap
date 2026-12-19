@@ -115,6 +115,28 @@ fn time_set_event(e: &mut Emu, delay: u32, proc_: u32, user: u32, flags: u32) ->
     id
 }
 
+/// PathCompactPathEx: fit "path" into "cch" characters (with the NUL) by
+/// replacing the middle with "...", keeping the file name when possible.
+fn compact_path(path: &str, cch: usize) -> String {
+    let chars: Vec<char> = path.chars().collect();
+    if cch == 0 || chars.len() < cch {
+        return path.to_string();
+    }
+    let max = cch - 1;
+    let sep = |c: &char| *c == '\\' || *c == '/';
+    let name_at = chars.iter().rposition(sep).unwrap_or(0);
+    let name_len = chars.len() - name_at;
+    if name_at > 0 && max >= 3 + name_len {
+        let keep = max - 3 - name_len;
+        return format!("{}...{}", chars[..keep].iter().collect::<String>(), chars[name_at..].iter().collect::<String>());
+    }
+    let name: Vec<char> = chars[name_at..].iter().copied().skip_while(|c| sep(c)).collect();
+    if max <= 3 {
+        return ".".repeat(max);
+    }
+    format!("{}...", name[..(max - 3).min(name.len())].iter().collect::<String>())
+}
+
 fn volume_information(e: &mut Emu, a: &Args, wide: bool) -> Ret {
     let put = |e: &mut Emu, p: u32, cap: u32, s: &str| {
         if p != 0 && cap != 0 {
@@ -843,6 +865,16 @@ fn register_more(r: &mut Registry) {
     let s = "SHLWAPI.DLL";
     let relative = |p: &str| !(p.starts_with('\\') || p.starts_with('/') || p.as_bytes().get(1) == Some(&b':'));
     let _ = relative;
+    r.sync(s, "PathCompactPathExA", 4, |e, a| {
+        let p = compact_path(&e.g.cstr(a.get(1)), a.get(2) as usize);
+        e.g.put_cstr(a.get(0), &p, a.get(2));
+        Ret::V(1)
+    });
+    r.sync(s, "PathCompactPathExW", 4, |e, a| {
+        let p = compact_path(&e.g.wstr(a.get(1)), a.get(2) as usize);
+        e.g.put_wstr(a.get(0), &p, a.get(2));
+        Ret::V(1)
+    });
     r.sync(s, "PathIsRelativeA", 1, |e, a| {
         let p = e.g.cstr(a.get(0));
         Ret::V(!(p.starts_with('\\') || p.starts_with('/') || p.as_bytes().get(1) == Some(&b':')) as u32)
