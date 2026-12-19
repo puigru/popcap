@@ -17,7 +17,8 @@ const browser = await puppeteer.launch({
   userDataDir: profile,
   defaultViewport: { width: 1280, height: 900 },
   protocolTimeout: Number(opt.ptimeout ?? 60) * 1000,
-  args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--enable-features=Vulkan', '--no-first-run', '--window-size=1280,1000'],
+  // --chromeargs=a,b: extra flags (e.g. --ignore-certificate-errors for a deployment behind the internal CA)
+  args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--enable-features=Vulkan', '--no-first-run', '--window-size=1280,1000', ...(opt.chromeargs ? opt.chromeargs.split(',') : [])],
   ignoreDefaultArgs: ['--mute-audio'],
 });
 const page = (await browser.pages())[0] ?? (await browser.newPage());
