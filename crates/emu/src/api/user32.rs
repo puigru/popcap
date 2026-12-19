@@ -187,6 +187,30 @@ pub enum Input {
 }
 
 pub fn input(e: &mut Emu, ev: Input) {
+    // DirectInput devices see the input too
+    let di = match ev {
+        Input::MouseMove(x, y) => Some(crate::dinput::Event::Move(x, y)),
+        Input::Button { right, down, .. } => Some(crate::dinput::Event::Button(right as u32, down)),
+        Input::Wheel(d, ..) => Some(crate::dinput::Event::Wheel(d)),
+        Input::Key { vk, down } => Some(crate::dinput::Event::Key(vk, down)),
+        Input::Char(_) => None,
+    };
+    if let Some(di) = di {
+        crate::dinput::feed(e, di);
+    }
+    if crate::dinput::mouse_exclusive(e) {
+        match ev {
+            Input::MouseMove(x, y) | Input::Button { x, y, .. } => {
+                e.user.cursor = (x, y);
+                if let Input::Button { right, down, .. } = ev {
+                    e.user.keys[if right { 2 } else { 1 }] = down;
+                }
+                return;
+            }
+            Input::Wheel(..) => return,
+            _ => {}
+        }
+    }
     let Some(hwnd) = e.user.main_window().map(|w| w.hwnd) else { return };
     let mk = |u: &User| -> u32 { (u.keys[1] as u32) | ((u.keys[2] as u32) << 1) | ((u.keys[0x10] as u32) << 2) | ((u.keys[0x11] as u32) << 3) };
     match ev {
