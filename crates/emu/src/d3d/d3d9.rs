@@ -35,9 +35,6 @@ const FMT_D32: u32 = 71;
 const FMT_INDEX16: u32 = 101;
 const FMT_INDEX32: u32 = 102;
 
-/// Display modes offered by EnumAdapterModes (both 32- and 16-bit).
-const MODES: [(u32, u32); 10] =
-    [(640, 480), (800, 600), (1024, 768), (1280, 720), (1280, 800), (1280, 960), (1280, 1024), (1600, 1200), (1920, 1080), (1920, 1200)];
 
 /// Bytes per pixel and layout of a colour or depth format.
 fn pixel_format(fmt: u32) -> Option<(u32, PixFmt)> {
@@ -166,7 +163,7 @@ fn desktop(e: &Emu) -> (u32, u32, u32) {
     if e.dd.fullscreen && e.dd.mode.0 != 0 {
         (e.dd.mode.0, e.dd.mode.1, if e.dd.mode.2 == 16 { FMT_R5G6B5 } else { FMT_X8R8G8B8 })
     } else {
-        (crate::api::user32::SCREEN_W, crate::api::user32::SCREEN_H, FMT_X8R8G8B8)
+        (e.user.screen.0, e.user.screen.1, FMT_X8R8G8B8)
     }
 }
 
@@ -256,10 +253,10 @@ fn d3d9_vtable(e: &mut Emu) -> u32 {
             write_identifier(e, a.get(3));
             Ret::V(D3D_OK)
         }),
-        ("GetAdapterModeCount", 3, |_, a| Ret::V(if matches!(a.get(2), FMT_X8R8G8B8 | FMT_R5G6B5) { MODES.len() as u32 } else { 0 })),
+        ("GetAdapterModeCount", 3, |e, a| Ret::V(if matches!(a.get(2), FMT_X8R8G8B8 | FMT_R5G6B5) { crate::api::user32::display_modes(e).len() as u32 } else { 0 })),
         // EnumAdapterModes(adapter, format, index, mode)
         ("EnumAdapterModes", 5, |e, a| {
-            let Some(&(w, h)) = MODES.get(a.get(3) as usize) else { return Ret::V(D3DERR_INVALIDCALL) };
+            let Some(&(w, h)) = crate::api::user32::display_modes(e).get(a.get(3) as usize) else { return Ret::V(D3DERR_INVALIDCALL) };
             write_mode(e, a.get(4), w, h, a.get(2));
             Ret::V(D3D_OK)
         }),

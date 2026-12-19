@@ -105,6 +105,8 @@ rt.rt_init(suspenders, {
   codePut: (key, data) => { codeCache.set(key, data.slice()); codeDirty = true; },
 });
 rt.rt_new_process(path.basename(dir));
+// --screen=WxH: the desktop size (default 1024x768)
+if (opt.screen) rt.rt_set_screen(...opt.screen.split('x').map(Number));
 if (opt.quantum) rt.rt_set_shared_quantum(Number(opt.quantum));
 // functions that reached tier 2 in earlier sessions of this game (kept with
 // the cache): their cached modules install as soon as tier 1 compiles them

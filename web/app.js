@@ -223,6 +223,7 @@ async function launch(bytes, entry, report) {
     sound: params.get('audio') !== '0',
     gpu: gpu3d,
     gpuStats: params.has('gpustats'),
+    screenSize: desktopSize(),
     onGpuFrame: framePresented,
     onLog: (s) => {
       const line = ((performance.now() - t0) / 1000).toFixed(2).padStart(7) + ' ' + s;
@@ -356,6 +357,16 @@ function bindInput(canvas, runtime, frameSize) {
 $('#search').oninput = applySearch;
 $('#local-file').onchange = (e) => e.target.files[0] && playLocalFile(e.target.files[0]);
 $('#quit').onclick = () => { history.replaceState(null, '', location.pathname + location.search); location.reload(); };
+// The emulated desktop is the player's screen in device pixels (?screen=WxH
+// overrides it), so a fullscreen game can render at the screen's full size.
+function desktopSize() {
+  const m = /^(\d+)x(\d+)$/.exec(params.get('screen') ?? '');
+  if (m) return [Number(m[1]), Number(m[2])];
+  const w = Math.round(screen.width * devicePixelRatio), h = Math.round(screen.height * devicePixelRatio);
+  // a portrait screen still gets a landscape desktop (the games are landscape)
+  return w >= h ? [w, h] : [h, w];
+}
+
 $('#fullscreen').onclick = () => $('#stage').requestFullscreen?.();
 $('#toggle-log').onclick = () => ($('#log').hidden = !$('#log').hidden);
 

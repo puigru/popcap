@@ -67,7 +67,7 @@ pub struct Gdi {
     pub objs: HashMap<u32, Obj>,
     next: u32,
     next_obj: u32,
-    /// 32-bit screen buffer (SCREEN_W x SCREEN_H) in guest memory
+    /// 32-bit screen buffer (the desktop size, user.screen) in guest memory
     pub screen: u32,
     pub screen_dirty: bool,
     pub gamma: Vec<u16>,
@@ -279,7 +279,7 @@ fn nearest(colors: &[u32], c: u32, cache: &mut HashMap<u32, u8>) -> u8 {
 }
 
 fn screen_canvas(e: &mut Emu) -> Canvas {
-    let (w, h) = (super::user32::SCREEN_W, super::user32::SCREEN_H);
+    let (w, h) = e.user.screen;
     if e.gdi.screen == 0 {
         e.gdi.screen = e.alloc(w * h * 4);
         e.g.fill(e.gdi.screen, w * h * 4, 0);
@@ -320,7 +320,7 @@ pub fn frame(e: &mut Emu) {
         return;
     }
     e.gdi.screen_dirty = false;
-    let (sw, sh) = (super::user32::SCREEN_W, super::user32::SCREEN_H);
+    let (sw, sh) = e.user.screen;
     let (x, y, w, h) = match e.user.main_window() {
         Some(win) if win.w > 0 && win.h > 0 => (win.x.clamp(0, sw as i32 - 1) as u32, win.y.clamp(0, sh as i32 - 1) as u32, win.w as u32, win.h as u32),
         _ => (0, 0, sw, sh),
@@ -883,10 +883,10 @@ pub fn register(r: &mut Registry) {
             None => 0,
         })
     });
-    r.sync(G, "GetDeviceCaps", 2, |_, a| {
+    r.sync(G, "GetDeviceCaps", 2, |e, a| {
         Ret::V(match a.get(1) {
-            8 => super::user32::SCREEN_W,
-            10 => super::user32::SCREEN_H,
+            8 => e.user.screen.0,
+            10 => e.user.screen.1,
             12 => 32,
             14 => 1,
             24 => u32::MAX, // NUMCOLORS: more than 256

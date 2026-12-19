@@ -7,8 +7,8 @@ use crate::process::{with, Emu};
 use crate::thread::Wait;
 
 const U: &str = "USER32.DLL";
-pub const SCREEN_W: u32 = 1024;
-pub const SCREEN_H: u32 = 768;
+/// The desktop size when the embedding does not set one (rt_set_screen).
+pub const DEFAULT_SCREEN: (u32, u32) = (1024, 768);
 pub const DESKTOP: u32 = 0x0001_0010;
 
 pub const WM_CREATE: u32 = 0x01;
@@ -118,11 +118,13 @@ pub struct User {
     pub peek_count: u32,
     /// the application has been activated (WM_ACTIVATEAPP/WM_ACTIVATE/WM_SETFOCUS sent)
     pub activated: bool,
+    /// the desktop in pixels: the player's screen, so a fullscreen game can use all of it
+    pub screen: (u32, u32),
 }
 
 impl User {
     pub fn new() -> User {
-        User { keys: vec![false; 256], cursor_handle: CURSOR_ARROW, ..Default::default() }
+        User { keys: vec![false; 256], cursor_handle: CURSOR_ARROW, screen: DEFAULT_SCREEN, ..Default::default() }
     }
     pub fn main_window(&self) -> Option<&Window> {
         self.windows.values().find(|w| w.parent == 0 && w.visible).or_else(|| self.windows.values().find(|w| w.parent == 0))
@@ -776,10 +778,11 @@ pub fn register(r: &mut Registry) {
     r.sync(U, "FillRect", 3, |e, a| super::gdi32::fill_rect_brush(e, a.get(0), a.get(1), a.get(2)));
     r.sync(U, "DrawTextA", 5, |_, _| Ret::V(16));
     r.sync(U, "DrawTextExA", 6, |_, _| Ret::V(16));
-    r.sync(U, "GetSystemMetrics", 1, |_, a| {
+    r.sync(U, "GetSystemMetrics", 1, |e, a| {
+        let (sw, sh) = e.user.screen;
         Ret::V(match a.get(0) {
-            0 | 16 | 78 => SCREEN_W,
-            1 | 17 | 79 => SCREEN_H,
+            0 | 16 | 78 => sw,
+            1 | 17 | 79 => sh,
             4 => 19,
             5 | 6 | 7 | 8 | 32 | 33 => 3,
             11 | 12 => 32,
@@ -792,7 +795,8 @@ pub fn register(r: &mut Registry) {
     });
     r.sync(U, "SystemParametersInfoA", 4, |e, a| {
         if a.get(0) == 0x30 && a.get(2) != 0 {
-            write_rect(e, a.get(2), 0, 0, SCREEN_W as i32, SCREEN_H as i32 - 40);
+            let (sw, sh) = e.user.screen;
+            write_rect(e, a.get(2), 0, 0, sw as i32, sh as i32 - 40);
         } else if a.get(2) != 0 && matches!(a.get(0), 0x10 | 0x2000 | 0x3A | 0x2C) {
             e.g.w32(a.get(2), 0);
         }
@@ -855,7 +859,9 @@ pub fn register(r: &mut Registry) {
     r.sync(U, "GetKeyState", 1, |e, a| Ret::V(if e.user.keys[(a.get(0) & 0xFF) as usize] { 0xFFFF_8000 } else { 0 }));
     r.sync(U, "ChangeDisplaySettingsA", 2, |_, _| Ret::V(0));
     r.sync(U, "EnumDisplaySettingsA", 3, |e, a| {
-        let modes = [(SCREEN_W, SCREEN_H, 32), (800, 600, 32), (640, 480, 32), (SCREEN_W, SCREEN_H, 16), (800, 600, 16), (640, 480, 16)];
+        // the desktop first, then the smaller modes, in 32 and then 16 bits
+        let sizes: Vec<(u32, u32)> = display_modes(e).into_iter().rev().collect();
+        let modes: Vec<(u32, u32, u32)> = [32, 16].iter().flat_map(|&bpp| sizes.iter().map(move |&(w, h)| (w, h, bpp))).collect();
         let i = a.get(1);
         let m = if i == 0xFFFF_FFFF || i == 0xFFFF_FFFE { Some(modes[0]) } else { modes.get(i as usize).copied() };
         let Some((w, h, bpp)) = m else { return Ret::V(0) };
@@ -910,9 +916,26 @@ pub fn register(r: &mut Registry) {
     });
 }
 
+/// Display modes a game can switch to, smallest first: the common sizes
+/// that fit on the desktop (640x480 to 1024x768 always), and the desktop.
+pub fn display_modes(e: &Emu) -> Vec<(u32, u32)> {
+    const COMMON: [(u32, u32); 19] = [
+        (640, 480), (800, 600), (1024, 768), (1152, 864), (1280, 720), (1280, 800), (1280, 960), (1280, 1024), (1366, 768), (1440, 900),
+        (1600, 900), (1600, 1200), (1680, 1050), (1920, 1080), (1920, 1200), (2560, 1440), (2560, 1600), (3840, 2160), (3840, 2400),
+    ];
+    let (sw, sh) = e.user.screen;
+    let mut m: Vec<(u32, u32)> = COMMON.iter().copied().filter(|&(w, h)| w <= 1024 && h <= 768 || w <= sw && h <= sh).collect();
+    if !m.contains(&(sw, sh)) {
+        m.push((sw, sh));
+    }
+    m.sort_by_key(|&(w, h)| (w as u64 * h as u64, w));
+    m
+}
+
 fn window_rect(e: &Emu, h: u32) -> (i32, i32, i32, i32) {
     if h == DESKTOP || h == 0 {
-        return (0, 0, SCREEN_W as i32, SCREEN_H as i32);
+        let (sw, sh) = e.user.screen;
+        return (0, 0, sw as i32, sh as i32);
     }
     e.user.windows.get(&h).map_or((0, 0, 0, 0), |w| (w.x, w.y, w.w, w.h))
 }
@@ -1068,7 +1091,7 @@ async fn set_window_pos(a: Args) -> Ret {
         // MINMAXINFO { ptReserved, ptMaxSize, ptMaxPosition, ptMinTrackSize, ptMaxTrackSize }
         let mmi = with(|e| {
             let p = e.alloc(40);
-            let (sw, sh) = (SCREEN_W, SCREEN_H);
+            let (sw, sh) = e.user.screen;
             for (i, v) in [0, 0, sw, sh, 0, 0, 0, 0, sw + 16, sh + 16].iter().enumerate() {
                 e.g.w32(p + 4 * i as u32, *v);
             }

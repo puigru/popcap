@@ -326,7 +326,7 @@ fn display_size(e: &Emu) -> (u32, u32) {
     if e.dd.fullscreen && e.dd.mode.0 != 0 {
         (e.dd.mode.0, e.dd.mode.1)
     } else {
-        (crate::api::user32::SCREEN_W, crate::api::user32::SCREEN_H)
+        e.user.screen
     }
 }
 
@@ -422,7 +422,8 @@ fn dd_enum_display_modes(e: &mut Emu, a: &Args) -> Ret {
 async fn enum_display_modes(a: Args) -> Ret {
     use crate::api::call_guest;
     let (ctx, cb) = (a.get(3), a.get(4));
-    for &(w, h) in &[(640u32, 480u32), (800, 600), (1024, 768)] {
+    let modes = crate::process::with(|e| crate::api::user32::display_modes(e));
+    for &(w, h) in &modes {
         for bpp in [16u32, 32] {
             let desc = crate::process::with(|e| {
                 let p = e.alloc(124);

@@ -569,6 +569,13 @@ pub fn rt_restore_file(path: &str, data: &[u8]) {
     });
 }
 
+/// The desktop size in pixels (call before rt_start): the player's screen,
+/// so fullscreen games and display modes can use all of it.
+#[wasm_bindgen]
+pub fn rt_set_screen(width: u32, height: u32) {
+    with(|e| e.user.screen = (width.clamp(640, 8192), height.clamp(480, 8192)));
+}
+
 /// Load the executable and start the main thread.
 #[wasm_bindgen]
 pub fn rt_start(exe: &str, trace: &str) -> Result<(), JsValue> {

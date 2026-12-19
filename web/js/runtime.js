@@ -17,7 +17,7 @@ export const TIER2_THRESHOLD = 5000;
 export const TIER2_START_DELAY_MS = 20000;
 
 // gpu: Direct3D on the GPU (gpu3d.js), with onGpuFrame(w, h) for frames it presents
-export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tier2 = true, sound = true, gpu = null, gpuStats = false, onLog, onPresent, onGpuFrame, onPersist, onExit }) {
+export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tier2 = true, sound = true, gpu = null, gpuStats = false, screenSize = null, onLog, onPresent, onGpuFrame, onPersist, onExit }) {
   const wasm = await init();
   const jobs = new Map();
   let worker = null;
@@ -111,6 +111,7 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
     },
   );
   rt.rt_new_process(gameDir);
+  if (screenSize) rt.rt_set_screen(screenSize[0], screenSize[1]);
   // audio: the device rate must be known before the game creates sound buffers
   let audio = null;
   if (sound) try {
