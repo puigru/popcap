@@ -87,8 +87,7 @@ impl Builder {
     /// MMX instructions put the x87 unit in MMX mode: TOP = 0
     fn mmx_touch(&mut self) {
         let z = self.c(0);
-        self.cpu_store(MemTy::I32, abi::FPU_TOP, z);
-        self.top = Some(z);
+        self.set_top(z);
     }
     fn read_xmm(&mut self, n: u8) -> V {
         self.cpu_load(MemTy::V128, abi::CPU_XMM + 16 * n as u32)
@@ -97,10 +96,17 @@ impl Builder {
         self.cpu_store(MemTy::V128, abi::CPU_XMM + 16 * n as u32, v);
     }
     fn read_mm64(&mut self, n: u8) -> V {
+        // MMX registers alias the x87 slots: no cached x87 values may be pending
+        self.fflush();
         self.cpu_load(MemTy::I64, abi::FPU_ST + 8 * n as u32)
     }
     fn write_mm64(&mut self, n: u8, x: V) {
+        self.fflush();
         self.cpu_store(MemTy::I64, abi::FPU_ST + 8 * n as u32, x);
+        // the x87 view of the slot changed
+        let keep_top = self.ftop0;
+        self.finvalidate();
+        self.ftop0 = keep_top;
     }
 }
 

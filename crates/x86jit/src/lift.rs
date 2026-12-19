@@ -61,14 +61,20 @@ enum LastFlags {
     Logic { res: V, w: u32 },
 }
 
+/// (entry TOP, pushes/pops since, cached slots (value, dirty), TOP changed)
+type FpuCache = (Option<V>, u32, [Option<(V, bool)>; 8], bool);
+
 pub struct Builder {
     pub types: Vec<Ty>,
     pub insts: Vec<Inst>,
     regs: [Option<V>; 8],
     flags: [Option<V>; 7],
     last: LastFlags,
-    /// cached x87 TOP value (i32) for this block
-    top: Option<V>,
+    /// x87 cache for this block (see Builder::st)
+    ftop0: Option<V>,
+    fdelta: u32,
+    fslots: [Option<(V, bool)>; 8],
+    ftop_dirty: bool,
     ins_addr: u32,
     /// an operand used a register the lifter does not model (MMX/SSE/...)
     bad_register: Option<Register>,
@@ -78,7 +84,20 @@ pub struct Builder {
 
 impl Builder {
     fn new(types: Vec<Ty>) -> Self {
-        Builder { types, insts: Vec::new(), regs: [None; 8], flags: [None; 7], last: LastFlags::Unknown, top: None, ins_addr: 0, bad_register: None, unimpl: Vec::new() }
+        Builder {
+            types,
+            insts: Vec::new(),
+            regs: [None; 8],
+            flags: [None; 7],
+            last: LastFlags::Unknown,
+            ftop0: None,
+            fdelta: 0,
+            fslots: [None; 8],
+            ftop_dirty: false,
+            ins_addr: 0,
+            bad_register: None,
+            unimpl: Vec::new(),
+        }
     }
     fn val(&mut self, ty: Ty) -> V {
         let v = V(self.types.len() as u32);
@@ -159,8 +178,11 @@ impl Builder {
         self.insts.push(Inst::Store(ty, space, addr, off, val));
     }
     fn helper(&mut self, id: i32, a: V, b: V) -> V {
+        // helpers read and write the x87 state in the CPU block
+        self.fflush();
         let v = self.val(Ty::I32);
         self.insts.push(Inst::Helper(Some(v), id, a, b));
+        self.finvalidate();
         v
     }
     fn cpu_load(&mut self, ty: MemTy, off: u32) -> V {
@@ -551,43 +573,95 @@ impl Builder {
     }
 
     // -- x87 ---------------------------------------------------------------
-    fn top(&mut self) -> V {
-        if let Some(t) = self.top {
+    // The register stack lives in the CPU block (FPU_ST + 8 * physical index,
+    // TOP at FPU_TOP).  Within a block, slots are cached by their position
+    // relative to the TOP at block entry ("ftop0"), which pushes and pops move
+    // statically ("fdelta"); dirty slots and TOP are written back by fflush at
+    // the block end and before anything that reads the state from memory.
+    fn ftop0(&mut self) -> V {
+        if let Some(t) = self.ftop0 {
             return t;
         }
         let t = self.cpu_load(MemTy::I32, abi::FPU_TOP);
-        self.top = Some(t);
+        self.ftop0 = Some(t);
         t
     }
-    fn st_addr(&mut self, i: u32) -> V {
-        // cpu-relative byte offset of physical register (top + i) & 7, minus FPU_ST
-        let t = self.top();
-        let p = if i == 0 { t } else { self.bini(BinOp::Add, t, i) };
+    /// The current TOP (0..7).
+    fn top(&mut self) -> V {
+        let t0 = self.ftop0();
+        if self.fdelta == 0 {
+            return t0;
+        }
+        let t = self.bini(BinOp::Add, t0, self.fdelta);
+        self.bini(BinOp::And, t, 7)
+    }
+    /// cpu-relative byte offset (minus FPU_ST) of the slot at entry-relative position k
+    fn fslot_addr(&mut self, k: u32) -> V {
+        let t0 = self.ftop0();
+        let p = if k == 0 { t0 } else { self.bini(BinOp::Add, t0, k) };
         let m = self.bini(BinOp::And, p, 7);
         self.bini(BinOp::Shl, m, 3)
     }
     fn st(&mut self, i: u32) -> V {
-        let a = self.st_addr(i);
-        self.load(MemTy::F64, Space::Cpu, a, abi::FPU_ST)
+        let k = (self.fdelta + i) & 7;
+        if let Some((v, _)) = self.fslots[k as usize] {
+            return v;
+        }
+        let a = self.fslot_addr(k);
+        let v = self.load(MemTy::F64, Space::Cpu, a, abi::FPU_ST);
+        self.fslots[k as usize] = Some((v, false));
+        v
     }
     fn set_st(&mut self, i: u32, v: V) {
-        let a = self.st_addr(i);
-        self.store(MemTy::F64, Space::Cpu, a, abi::FPU_ST, v);
+        let k = (self.fdelta + i) & 7;
+        self.ftop0();
+        self.fslots[k as usize] = Some((v, true));
     }
     fn fpush(&mut self, v: V) {
-        let t = self.top();
-        let n = self.bini(BinOp::Add, t, 7);
-        let n = self.bini(BinOp::And, n, 7);
-        self.top = Some(n);
-        self.cpu_store(MemTy::I32, abi::FPU_TOP, n);
+        self.ftop0();
+        self.fdelta = (self.fdelta + 7) & 7;
+        self.ftop_dirty = true;
         self.set_st(0, v);
     }
     fn fpop(&mut self) {
-        let t = self.top();
-        let n = self.bini(BinOp::Add, t, 1);
-        let n = self.bini(BinOp::And, n, 7);
-        self.top = Some(n);
-        self.cpu_store(MemTy::I32, abi::FPU_TOP, n);
+        self.ftop0();
+        self.fdelta = (self.fdelta + 1) & 7;
+        self.ftop_dirty = true;
+    }
+    /// Write cached slots and TOP back to the CPU block (the cache stays valid).
+    pub fn fflush(&mut self) {
+        for k in 0..8u32 {
+            if let Some((v, true)) = self.fslots[k as usize] {
+                let a = self.fslot_addr(k);
+                self.store(MemTy::F64, Space::Cpu, a, abi::FPU_ST, v);
+                self.fslots[k as usize] = Some((v, false));
+            }
+        }
+        if self.ftop_dirty {
+            let t = self.top();
+            self.cpu_store(MemTy::I32, abi::FPU_TOP, t);
+            self.ftop_dirty = false;
+        }
+    }
+    /// Forget the cache (after code that may change the x87 state in memory).
+    fn finvalidate(&mut self) {
+        self.ftop0 = None;
+        self.fdelta = 0;
+        self.fslots = [None; 8];
+        self.ftop_dirty = false;
+    }
+    /// Set TOP to a known value (fninit, MMX): flush, store it, restart the cache.
+    fn set_top(&mut self, t: V) {
+        self.fflush();
+        self.cpu_store(MemTy::I32, abi::FPU_TOP, t);
+        self.finvalidate();
+        self.ftop0 = Some(t);
+    }
+    fn fstate(&self) -> FpuCache {
+        (self.ftop0, self.fdelta, self.fslots, self.ftop_dirty)
+    }
+    fn set_fstate(&mut self, s: FpuCache) {
+        (self.ftop0, self.fdelta, self.fslots, self.ftop_dirty) = s;
     }
     /// Set C3/C2/C0 from a comparison of a with b (C1 cleared).
     fn fcom_flags(&mut self, a: V, b: V) {
@@ -681,13 +755,17 @@ pub fn lift_function(cfg: &FunctionCfg, smc: bool) -> Result<Function, String> {
             b.ins_addr = addr;
             let mark = b.insts.len();
             let edi_before = if smc && is_string_store(&ins) { Some(b.reg(EDI)) } else { None };
+            let fsave = b.fstate();
             let t = lift_insn(&mut b, &ins, cfg);
             if b.bad_register.take().is_some() {
                 // drop the partial lifting of this instruction and stop here
                 b.insts.truncate(mark);
+                b.set_fstate(fsave);
                 break unimplemented(&mut b, ins.ip32());
             }
             if smc {
+                // the check may leave the block
+                b.fflush();
                 let next = ins.next_ip32();
                 if let Some(start) = edi_before {
                     let after = b.reg(EDI);
@@ -711,6 +789,7 @@ pub fn lift_function(cfg: &FunctionCfg, smc: bool) -> Result<Function, String> {
             }
             addr = next;
         };
+        b.fflush();
         let term = fix_targets(term, cfg);
         let back_edge = Function::successors(&term).iter().any(|&t| t <= start);
         f.types = std::mem::take(&mut b.types);
@@ -1223,6 +1302,7 @@ fn lift_insn(b: &mut Builder, ins: &Instruction, cfg: &FunctionCfg) -> Option<Te
             };
             let nf = b.bini(Xor, fits, 1);
             let bad = b.bin(Or, unsafe_, nf);
+            b.fflush();
             b.insts.push(Inst::Guard(bad, helper::DIV_ERROR, ins.ip32()));
             let rl = b.cvt(CvtOp::Wrap, r);
             match w0 {
@@ -2013,18 +2093,15 @@ fn lift_x87(b: &mut Builder, o: &mut Ops, ins: &Instruction) -> Option<Term> {
             b.cpu_store(MemTy::I32, abi::FPU_CW, cw);
             let z = b.c(0);
             b.cpu_store(MemTy::I32, abi::FPU_SW, z);
-            b.cpu_store(MemTy::I32, abi::FPU_TOP, z);
-            b.top = Some(z);
+            b.set_top(z);
         }
         M::Fincstp | M::Fdecstp => {
             if m == M::Fincstp {
                 b.fpop();
             } else {
-                let t = b.top();
-                let n = b.bini(BinOp::Add, t, 7);
-                let n = b.bini(BinOp::And, n, 7);
-                b.top = Some(n);
-                b.cpu_store(MemTy::I32, abi::FPU_TOP, n);
+                b.ftop0();
+                b.fdelta = (b.fdelta + 7) & 7;
+                b.ftop_dirty = true;
             }
         }
         M::Fsin | M::Fcos | M::Fpatan | M::Fyl2x | M::F2xm1 | M::Fptan | M::Fprem | M::Fprem1 | M::Fscale | M::Fxtract
@@ -2052,7 +2129,6 @@ fn lift_x87(b: &mut Builder, o: &mut Ops, ins: &Instruction) -> Option<Term> {
             let a = if mem { o.addr(b) } else { b.c(0) };
             let z = b.c(0);
             b.helper(id, a, z);
-            b.top = None; // helpers may move TOP
         }
         _ => return Some(unimplemented(b, ins.ip32())),
     }
