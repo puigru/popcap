@@ -39,16 +39,12 @@ if (cdp) {
   await cdp.send('Profiler.setSamplingInterval', { interval: 1000 });
   await cdp.send('Profiler.start');
 }
-await page.waitForSelector('.card');
+await page.waitForSelector('.tile');
 await shot('01-library');
 
-// pick the card + variant and press Play
+// play the installer (the library's Play for that game and variant)
 await page.evaluate((inst) => {
-  for (const card of document.querySelectorAll('.card')) {
-    const sel = card.querySelector('.lang');
-    if ([...sel.options].some((o) => o.value === inst)) { sel.value = inst; sel.dispatchEvent(new Event('change')); card.scrollIntoView(); card.querySelector('.play').click(); return; }
-  }
-  throw new Error('installer not in catalog');
+  if (!window.arcade.play(inst)) throw new Error('installer not in catalog');
 }, installer);
 let lastPct = -1;
 const started = Date.now();
@@ -100,7 +96,7 @@ for (const step of (opt.steps ?? '').split(';').filter(Boolean)) {
   else if (cmd === 'audio') console.log(stamp(), 'audio:', JSON.stringify(await page.evaluate(() => ({ state: window.popcap?.runtime?.audio?.state, tap: window.popcap?.runtime?.audio?.tap }))));
   else if (cmd === 'eval') console.log(stamp(), 'eval:', await page.evaluate(arg));
   else if (cmd === 'clickel') await page.click(arg);
-  else if (cmd === 'waitlib') await page.waitForSelector('.card', { timeout: 60000 });
+  else if (cmd === 'waitlib') await page.waitForSelector('.tile', { timeout: 60000 });
 }
 await new Promise((r) => setTimeout(r, Number(opt.seconds ?? 0) * 1000));
 const status = await page.evaluate(() => document.querySelector('#player-status')?.textContent);

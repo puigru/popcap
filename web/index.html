@@ -3,60 +3,68 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>PopCap Arcade</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%237bc043'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23f2f2f4'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<header class="bar">
-  <h1>PopCap Arcade</h1>
-  <input id="search" type="search" placeholder="Search games" autocomplete="off">
-  <label class="file-button" title="Extract and run an installer from your disk">
-    Open installer…<input id="local-file" type="file" accept=".exe" hidden>
-  </label>
-  <span id="storage" class="muted"></span>
-</header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5 21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4Z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-muted" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4Z"/><path d="m16 9.5 5 5m0-5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
 
 <main id="library">
-  <p class="intro">
-    The original PopCap installers from the
-    <a href="https://archive.org/details/PopCap-Games" target="_blank" rel="noopener">archive.org PopCap collection</a>.
-    Pick a game: the installer is downloaded once and kept in this browser, its
-    files are unpacked in WebAssembly, and the Windows game runs in a recompiler.
-  </p>
-  <div id="games" class="grid"></div>
+  <header class="top">
+    <span class="wordmark">PopCap Arcade</span>
+    <label class="search" title="Search (/)">
+      <svg class="icon"><use href="#i-search"/></svg>
+      <input id="search" type="search" placeholder="Search" autocomplete="off" spellcheck="false" aria-label="Search games">
+    </label>
+    <button id="lib-menu" class="icon-button" aria-label="More" aria-haspopup="menu"><svg class="icon"><use href="#i-more"/></svg></button>
+    <input id="local-file" type="file" accept=".exe" hidden>
+  </header>
+  <div id="scene" class="scene" tabindex="0" aria-label="Games"></div>
+  <p id="empty" class="empty" hidden>No game matches.</p>
+  <footer class="caption" aria-live="polite">
+    <h1 id="cap-title"></h1>
+    <p id="cap-meta"></p>
+    <div class="cap-actions">
+      <button id="cap-play" class="play"><svg class="icon"><use href="#i-play"/></svg><span>Play</span></button>
+      <button id="cap-menu" class="icon-button ghost" aria-label="Game options" aria-haspopup="menu"><svg class="icon"><use href="#i-more"/></svg></button>
+    </div>
+  </footer>
 </main>
 
 <section id="player" hidden>
-  <div class="player-bar">
-    <button id="quit">← Library</button>
+  <header class="top player-top">
+    <button id="quit" class="icon-button" aria-label="Back to the library" title="Library"><svg class="icon"><use href="#i-back"/></svg></button>
     <span id="player-title"></span>
-    <span id="player-status" class="muted"></span>
     <span class="spacer"></span>
-    <label><input id="mute" type="checkbox"> Mute</label>
-    <label><input id="smooth" type="checkbox" checked> Smooth scaling</label>
-    <button id="fullscreen">Fullscreen</button>
-    <button id="toggle-log">Log</button>
-  </div>
+    <span id="player-status"></span>
+    <button id="mute" class="icon-button" aria-label="Mute" aria-pressed="false" title="Sound"><svg class="icon"><use href="#i-sound"/></svg></button>
+    <button id="fullscreen" class="icon-button" aria-label="Fullscreen" title="Fullscreen"><svg class="icon"><use href="#i-full"/></svg></button>
+    <button id="player-menu" class="icon-button" aria-label="More" aria-haspopup="menu"><svg class="icon"><use href="#i-more"/></svg></button>
+  </header>
   <div id="stage">
     <canvas id="screen" tabindex="0"></canvas>
-    <div id="overlay"><div id="overlay-text"></div><progress id="overlay-progress" max="1" hidden></progress></div>
+    <div id="overlay">
+      <div id="overlay-art"></div>
+      <div class="overlay-box">
+        <div id="overlay-text"></div>
+        <div class="bar" id="overlay-progress" hidden><i></i></div>
+        <button id="overlay-back" class="ghost" hidden>Back to the library</button>
+      </div>
+    </div>
   </div>
   <pre id="log" hidden></pre>
 </section>
-
-<template id="card">
-  <article class="card">
-    <h2 class="name"></h2>
-    <div class="meta"><select class="lang"></select><span class="size muted"></span></div>
-    <div class="state muted"></div>
-    <progress class="progress" max="1" hidden></progress>
-    <div class="actions">
-      <button class="play">Play</button>
-      <button class="remove" title="Remove the cached installer">Remove</button>
-    </div>
-  </article>
-</template>
 </body>
 </html>
+

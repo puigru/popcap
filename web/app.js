@@ -1,10 +1,13 @@
-// PopCap Arcade: library UI and player.
+// PopCap Arcade: library (covers on a 3D grid) and player.
 import * as store from './js/store.js';
 import { downloadInstaller, sha256Hex } from './js/download.js';
 import { extractInstaller } from './js/extract.js';
 import { createPresenter } from './js/presenter.js';
 import { createGpu3d } from './js/gpu3d.js';
 import { bootGame, jspiSupported, INPUT } from './js/runtime.js';
+import { groupCatalog, groupKey, variantLabel } from './js/catalog.js';
+import { createCoverflow } from './js/coverflow.js';
+import { toggleMenu, closeMenu, menuOpen } from './js/menu.js';
 
 const $ = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
@@ -12,85 +15,114 @@ let catalog = [];
 let cached = new Set();
 let busy = false;
 
-// ---------------------------------------------------------------- catalog ---
+// ---------------------------------------------------------------- library ---
 
-const LANGS = { de: 'Deutsch', en: 'English', es: 'Español', fr: 'Français', it: 'Italiano' };
+// per game: the chosen variant (installer name), remembered across visits
+const prefs = JSON.parse(localStorage.getItem('arcade.variants') ?? '{}');
+const savePrefs = () => localStorage.setItem('arcade.variants', JSON.stringify(prefs));
+let games = [];
+let flow = null;
 
-function variantLabel(installer) {
-  const tail = installer.replace(/\.exe$/i, '').replace(/^.*?Setup/i, '').replace(/^[^_-]*?(?=_\d)/, '');
-  let m;
-  if (!tail) return 'Standard';
-  if ((m = tail.match(/^-(\w\w)$/)) && LANGS[m[1]]) return LANGS[m[1]];
-  if ((m = tail.match(/^_(\d{4})(\d\d)(\d\d)(?:_(.*))?$/))) return m[1] + '-' + m[2] + '-' + m[3] + (m[4] ? ' ' + m[4].replace(/_/g, ' ') : '');
-  if ((m = tail.match(/^_(\d+)_(\d+)$/))) return 'Build ' + m[1] + '.' + m[2];
-  return tail.replace(/^[_-]/, '').replace(/_/g, ' ');
+function variantOf(game) {
+  const want = prefs[game.key];
+  return game.variants.find((v) => v.installer === want)
+    ?? game.variants.find((v) => cached.has(v.installer))
+    ?? game.variants[0];
 }
 
-function groupCatalog(entries) {
-  const groups = new Map();
-  for (const e of entries) {
-    const base = e.installer.replace(/(Setup.*|_\d.*)\.exe$/i, '');
-    if (!groups.has(base)) groups.set(base, []);
-    groups.get(base).push(e);
-  }
-  const out = [];
-  for (const variants of groups.values()) {
-    const rank = (e) => (/Setup\.exe$/i.test(e.installer) ? 0 : /-en\.exe$/i.test(e.installer) ? 1 : 2);
-    variants.sort((a, b) => rank(a) - rank(b) || variantLabel(a.installer).localeCompare(variantLabel(b.installer)));
-    out.push({ title: variants[0].game_dir, variants });
-  }
-  return out.sort((a, b) => a.title.localeCompare(b.title));
+function renderLibrary() {
+  games = groupCatalog(catalog).map((g) => ({
+    ...g,
+    cover: 'covers/' + g.key + '.webp',
+    search: (g.title + ' ' + g.variants.map((v) => v.installer + ' ' + v.game_dir).join(' ')).toLowerCase(),
+  }));
+  flow = createCoverflow($('#scene'), { onFocus: caption, onActivate: (g) => play(variantOf(g)) });
+  flow.setItems(games);
+  // the last game played, else the middle of the library (covers on both sides)
+  const last = games.find((g) => g.key === localStorage.getItem('arcade.last')) ?? games[Math.floor(games.length / 2)];
+  flow.focusData(last, true);
 }
 
-async function renderLibrary() {
-  const grid = $('#games');
-  grid.textContent = '';
-  const tpl = $('#card');
-  for (const game of groupCatalog(catalog)) {
-    const card = tpl.content.firstElementChild.cloneNode(true);
-    card.dataset.search = (game.title + ' ' + game.variants.map((v) => v.installer + ' ' + v.game_dir).join(' ')).toLowerCase();
-    card.querySelector('.name').textContent = game.title;
-    const sel = card.querySelector('.lang');
-    for (const v of game.variants) {
-      const o = document.createElement('option');
-      o.value = v.installer;
-      o.textContent = variantLabel(v.installer) + (cached.has(v.installer) ? ' ✓' : '');
-      sel.append(o);
+function caption(game) {
+  if (!game) return;
+  const v = variantOf(game);
+  const isCached = cached.has(v.installer);
+  $('#cap-title').textContent = game.title;
+  const parts = [];
+  if (game.variants.length > 1) parts.push(variantLabel(v.installer));
+  parts.push(isCached ? 'Ready to play' : 'Downloads ' + store.mb(v.size) + ' from archive.org');
+  $('#cap-meta').textContent = parts.join(' · ');
+  $('#cap-play').lastElementChild.textContent = isCached ? 'Play' : 'Download & play';
+  $('#cap-menu').hidden = game.variants.length < 2 && !isCached;
+}
+
+function gameMenu() {
+  const game = flow.focused;
+  if (!game) return;
+  const v = variantOf(game);
+  const entries = [];
+  if (game.variants.length > 1) {
+    for (const x of game.variants) {
+      entries.push({
+        label: variantLabel(x.installer),
+        hint: cached.has(x.installer) ? 'cached' : store.mb(x.size),
+        checked: x === v,
+        onClick: () => { prefs[game.key] = x.installer; savePrefs(); caption(game); },
+      });
     }
-    const firstCached = game.variants.find((v) => cached.has(v.installer));
-    if (firstCached) sel.value = firstCached.installer;
-    if (game.variants.length === 1) sel.disabled = true;
-    const entry = () => catalog.find((e) => e.installer === sel.value);
-    const refresh = () => {
-      const e = entry();
-      const isCached = cached.has(e.installer);
-      card.classList.toggle('cached', isCached);
-      card.querySelector('.size').textContent = store.mb(e.size);
-      card.querySelector('.state').textContent = isCached ? 'Installer cached in this browser' : 'Downloads from archive.org';
-      card.querySelector('.play').textContent = isCached ? 'Play' : 'Download & play';
-    };
-    sel.onchange = refresh;
-    refresh();
-    card.querySelector('.play').onclick = () => play(entry(), card);
-    card.querySelector('.remove').onclick = async () => {
-      await store.removeInstaller(entry().installer);
-      cached.delete(entry().installer);
-      [...sel.options].forEach((o) => (o.textContent = o.textContent.replace(/ ✓$/, '') + (cached.has(o.value) ? ' ✓' : '')));
-      refresh();
-      updateStorage();
-    };
-    grid.append(card);
   }
-  applySearch();
+  if (cached.has(v.installer)) {
+    if (entries.length) entries.push({ sep: true });
+    entries.push({
+      label: 'Remove download',
+      hint: store.mb(v.size),
+      danger: true,
+      onClick: async () => { await store.removeInstaller(v.installer); cached.delete(v.installer); caption(game); },
+    });
+  }
+  toggleMenu($('#cap-menu'), entries);
+}
+
+async function libraryMenu() {
+  const usage = await store.storageSummary();
+  const note = document.createElement('span');
+  note.append('The original installers from the ');
+  const a = Object.assign(document.createElement('a'), { href: 'https://archive.org/details/PopCap-Games', target: '_blank', rel: 'noopener', textContent: 'archive.org PopCap collection' });
+  note.append(a, ', downloaded once and kept in this browser.');
+  toggleMenu($('#lib-menu'), [
+    { label: 'Open installer…', hint: '.exe', onClick: () => $('#local-file').click() },
+    { sep: true },
+    { note: cached.size + ' installer' + (cached.size === 1 ? '' : 's') + ' downloaded' + (usage ? ' · ' + usage : '') },
+    { note },
+    { note: 'Cover art from Steam, SteamGridDB and the games themselves.' },
+  ], { align: 'end' });
 }
 
 function applySearch() {
   const q = $('#search').value.trim().toLowerCase();
-  for (const c of $('#games').children) c.hidden = q && !c.dataset.search.includes(q);
+  const n = flow.filter((g) => !q || g.search.includes(q));
+  $('#empty').hidden = n > 0;
+  $('.caption').style.visibility = n ? '' : 'hidden';
 }
 
-async function updateStorage() {
-  $('#storage').textContent = cached.size ? cached.size + ' installer(s) cached · ' + (await store.storageSummary()) : '';
+// keys: arrows/Home/End/Page move, Enter plays, "/" or typing searches
+function libraryKeys(e) {
+  if ($('#library').hidden || menuOpen() || e.metaKey || e.ctrlKey || e.altKey) return;
+  const inSearch = document.activeElement === $('#search');
+  if (inSearch) {
+    if (e.key === 'Escape') { $('#search').value = ''; applySearch(); $('#scene').focus(); e.preventDefault(); }
+    else if (e.key === 'Enter' || e.key === 'ArrowDown') { $('#scene').focus(); if (e.key === 'Enter') flow.activate(); e.preventDefault(); }
+    return;
+  }
+  const moves = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1], PageUp: [-4, 0], PageDown: [4, 0] };
+  if (moves[e.key]) { flow.move(...moves[e.key]); e.preventDefault(); }
+  else if (e.key === 'Home') { flow.home(); e.preventDefault(); }
+  else if (e.key === 'End') { flow.end(); e.preventDefault(); }
+  else if (e.key === 'Enter' && document.activeElement?.tagName !== 'BUTTON') { flow.activate(); e.preventDefault(); }
+  else if (e.key === '/' || (e.key.length === 1 && /\S/.test(e.key) && document.activeElement?.tagName !== 'INPUT')) {
+    $('#search').focus();
+    if (e.key === '/') e.preventDefault();
+  } else if (e.key === 'Escape' && $('#search').value) { $('#search').value = ''; applySearch(); }
 }
 
 // ------------------------------------------------------------ installers ---
@@ -98,38 +130,41 @@ async function updateStorage() {
 async function getInstaller(entry, report) {
   const hit = await store.loadInstaller(entry.installer);
   if (hit && hit.sha256 === entry.sha256 && hit.bytes.length === entry.size) {
-    report('Loaded installer from browser cache');
+    report('Loading from this browser…');
     return hit.bytes;
   }
-  report('Downloading ' + entry.installer + ' from archive.org…', 0);
-  const t0 = performance.now();
-  const { bytes, sha256 } = await downloadInstaller(entry, (f) => report('Downloading ' + entry.installer + ' · ' + Math.round(f * 100) + '% of ' + store.mb(entry.size), f));
-  const secs = (performance.now() - t0) / 1000;
-  report('Downloaded ' + store.mb(entry.size) + ' in ' + secs.toFixed(1) + ' s, sha256 verified; caching…', 1);
+  report('Downloading from archive.org…', 0);
+  const { bytes, sha256 } = await downloadInstaller(entry, (f) => report('Downloading · ' + Math.round(f * 100) + '% of ' + store.mb(entry.size), f));
+  report('Saving for next time…', 1);
   await store.requestPersistence();
   await store.storeInstaller(entry.installer, bytes, sha256);
   cached.add(entry.installer);
   return bytes;
 }
 
-async function play(entry, card) {
-  if (busy) return;
+// the player opens at once, the cover blurred behind the progress
+function showPlayer(entry) {
+  closeMenu();
+  const key = entry?.installer ? groupKey(entry) : null;
+  if (key) localStorage.setItem('arcade.last', key);
+  $('#library').hidden = true;
+  $('#player').hidden = false;
+  $('#player-title').textContent = entry?.game_dir ?? entry?.installer ?? '';
+  $('#overlay-art').style.backgroundImage = key ? 'url("covers/' + key + '.webp")' : '';
+  if (entry?.installer) history.replaceState(null, '', '#play=' + encodeURIComponent(entry.installer));
+}
+
+async function play(entry) {
+  if (busy || !entry) return;
   busy = true;
-  const state = card?.querySelector('.state');
-  const bar = card?.querySelector('.progress');
-  const report = (msg, frac) => {
-    if (state) state.textContent = msg;
-    if (bar) { bar.hidden = frac === undefined; if (frac !== undefined) bar.value = frac; }
-    overlay(msg, frac);
-  };
+  showPlayer(entry);
   try {
     if (!jspiSupported()) throw new Error('This browser lacks WebAssembly JSPI (Chrome 137 or newer is needed).');
-    const bytes = await getInstaller(entry, report);
-    await launch(bytes, entry, report);
+    const bytes = await getInstaller(entry, overlay);
+    await launch(bytes, entry, overlay);
   } catch (e) {
     console.error(e);
-    report('Failed: ' + (e.message ?? e));
-    busy = false;
+    failed(e);
   }
 }
 
@@ -141,11 +176,16 @@ async function playLocalFile(file) {
     const sha = await sha256Hex(bytes);
     const known = catalog.find((e) => e.sha256 === sha);
     if (known) { await store.storeInstaller(known.installer, bytes, sha); cached.add(known.installer); }
-    await launch(bytes, known ?? { installer: file.name }, (m, f) => overlay(m, f));
+    showPlayer(known ?? { installer: file.name });
+    await launch(bytes, known ?? { installer: file.name }, overlay);
   } catch (e) {
-    overlay('Failed: ' + (e.message ?? e));
-    busy = false;
+    failed(e);
   }
+}
+
+function failed(e) {
+  overlay('Could not start the game: ' + (e.message ?? e));
+  $('#overlay-back').hidden = false;
 }
 
 // ---------------------------------------------------------------- player ---
@@ -155,7 +195,7 @@ function overlay(msg, frac) {
   $('#overlay-text').textContent = msg ?? '';
   const p = $('#overlay-progress');
   p.hidden = frac === undefined;
-  if (frac !== undefined) p.value = frac;
+  if (frac !== undefined) p.firstElementChild.style.width = (frac * 100).toFixed(1) + '%';
 }
 
 function log(line) {
@@ -165,13 +205,31 @@ function log(line) {
   el.scrollTop = el.scrollHeight;
 }
 
-async function launch(bytes, entry, report) {
-  $('#library').hidden = true;
-  $('#player').hidden = false;
-  $('#player-title').textContent = entry.game_dir ?? entry.installer;
-  if (entry.installer) history.replaceState(null, '', '#play=' + encodeURIComponent(entry.installer));
+// player settings, remembered across visits
+const settings = { smooth: true, muted: false, ...JSON.parse(localStorage.getItem('arcade.settings') ?? '{}') };
+const saveSettings = () => localStorage.setItem('arcade.settings', JSON.stringify(settings));
+let playerDetail = '';
+let applySmooth = () => {};
+let applyMute = () => {};
 
-  report('Extracting installer (CAB + LZX + stage-2 decoder in WebAssembly)…');
+function setMuted(m) {
+  settings.muted = m;
+  saveSettings();
+  $('#mute').setAttribute('aria-pressed', String(m));
+  $('#mute').firstElementChild.firstElementChild.setAttribute('href', m ? '#i-muted' : '#i-sound');
+  applyMute();
+}
+
+function playerMenu() {
+  toggleMenu($('#player-menu'), [
+    { label: 'Smooth scaling', checked: settings.smooth, onClick: () => { settings.smooth = !settings.smooth; saveSettings(); applySmooth(); } },
+    { label: 'Show log', checked: !$('#log').hidden, onClick: () => ($('#log').hidden = !$('#log').hidden) },
+    ...(playerDetail ? [{ sep: true }, { note: playerDetail }] : []),
+  ], { align: 'end' });
+}
+
+async function launch(bytes, entry, report) {
+  report('Unpacking the installer…');
   const game = await extractInstaller(bytes);
   log('extracted ' + game.files.length + ' files to "' + game.gameDir + '" in ' + game.ms.toFixed(0) + ' ms; ' + game.gameExe + ' sha256 ' + game.sha256);
   if (entry.exe_sha256 && entry.exe_sha256 !== game.sha256) throw new Error('extracted game exe does not match the catalog checksum');
@@ -188,8 +246,8 @@ async function launch(bytes, entry, report) {
     }
   }
   const presenter = gpu3d ?? await createPresenter(canvas, { prefer: params.get('gfx') });
-  presenter.smooth = $('#smooth').checked;
-  $('#smooth').onchange = () => (presenter.smooth = $('#smooth').checked);
+  applySmooth = () => (presenter.smooth = settings.smooth);
+  applySmooth();
   let frameW = 800, frameH = 600, presents = 0, shown = false, last = null;
   const fit = () => {
     const stage = $('#stage').getBoundingClientRect();
@@ -205,7 +263,7 @@ async function launch(bytes, entry, report) {
 
   const saves = await store.loadSaves(game.gameDir);
   if (saves.length) log('restored ' + saves.length + ' saved file(s)');
-  report('Starting ' + game.gameExe + '…');
+  report('Starting…');
   let running = true;
   const t0 = performance.now();
   const framePresented = (w, h) => {
@@ -263,7 +321,8 @@ async function launch(bytes, entry, report) {
     wake();
     canvas.addEventListener('pointerdown', wake);
     canvas.addEventListener('keydown', wake);
-    $('#mute').onchange = () => (audio.muted = $('#mute').checked);
+    applyMute = () => (audio.muted = settings.muted);
+    applyMute();
   }
 
   // display-rate pacing: each animation frame releases threads waiting on vsync
@@ -278,7 +337,8 @@ async function launch(bytes, entry, report) {
     const st = runtime.stats();
     const fn = /functions compiled: (\d+)/.exec(st)?.[1] ?? '?';
     const t2 = /(\d+) installed/.exec(st)?.[1] ?? '0';
-    $('#player-status').textContent = fps.toFixed(0) + ' fps · ' + presenter.kind + ' · ' + fn + ' functions recompiled · ' + t2 + ' optimized by LLVM';
+    $('#player-status').textContent = fps.toFixed(0) + ' fps · ' + presenter.kind;
+    playerDetail = fn + ' functions recompiled, ' + t2 + ' optimized by LLVM';
   }, 1000);
   bindInput(canvas, runtime, () => [frameW, frameH]);
 }
@@ -356,7 +416,17 @@ function bindInput(canvas, runtime, frameSize) {
 
 $('#search').oninput = applySearch;
 $('#local-file').onchange = (e) => e.target.files[0] && playLocalFile(e.target.files[0]);
-$('#quit').onclick = () => { history.replaceState(null, '', location.pathname + location.search); location.reload(); };
+$('#lib-menu').onclick = libraryMenu;
+$('#cap-menu').onclick = gameMenu;
+$('#cap-play').onclick = () => flow.activate();
+$('#player-menu').onclick = playerMenu;
+$('#mute').onclick = () => setMuted(!settings.muted);
+setMuted(settings.muted);
+document.addEventListener('keydown', libraryKeys);
+// the runtime cannot be torn down: back to the library is a reload
+const toLibrary = () => { history.replaceState(null, '', location.pathname + location.search); location.reload(); };
+$('#quit').onclick = toLibrary;
+$('#overlay-back').onclick = toLibrary;
 // The emulated desktop is the player's screen in device pixels (?screen=WxH
 // overrides it), so a fullscreen game can render at the screen's full size.
 function desktopSize() {
@@ -368,13 +438,14 @@ function desktopSize() {
 }
 
 $('#fullscreen').onclick = () => $('#stage').requestFullscreen?.();
-$('#toggle-log').onclick = () => ($('#log').hidden = !$('#log').hidden);
 
 catalog = (await (await fetch('catalog.json')).json()).installers;
 cached = await store.cachedInstallers();
-await renderLibrary();
-updateStorage();
+renderLibrary();
 
 const auto = decodeURIComponent(location.hash.match(/^#play=(.+)$/)?.[1] ?? '');
 const autoEntry = catalog.find((e) => e.installer === auto);
-if (autoEntry) play(autoEntry, null);
+if (autoEntry) play(autoEntry);
+else $('#scene').focus();
+// for tests and the console
+window.arcade = { play: (installer) => play(catalog.find((e) => e.installer === installer)), flow: () => flow };
