@@ -267,4 +267,83 @@ pub fn register(r: &mut Registry) {
         Ret::V(0)
     });
     r.sync(A, "RegFlushKey", 1, |_, _| Ret::V(0));
+    register_security(r);
+}
+
+/// Security descriptors: games (PopCap's save-folder code among them) grant
+/// "Everyone" access to their data files. The virtual file system has no
+/// permissions, so the structures are built faithfully in guest memory (the
+/// caller frees them with FreeSid / LocalFree) and applying them succeeds.
+fn register_security(r: &mut Registry) {
+    // AllocateAndInitializeSid(authority, count, sub0..sub7, out)
+    r.sync(A, "AllocateAndInitializeSid", 11, |e, a| {
+        let count = a.get(1).min(8);
+        let Some(sid) = e.heap.alloc(&e.g, &mut e.vm, 8 + 4 * count, true) else {
+            set_last_error(e, 8);
+            return Ret::V(0);
+        };
+        let mut auth = [0u8; 6];
+        e.g.read(a.get(0), &mut auth);
+        e.g.w8(sid, 1);
+        e.g.w8(sid + 1, count as u8);
+        e.g.write(sid + 2, &auth);
+        for i in 0..count {
+            e.g.w32(sid + 8 + 4 * i, a.get(2 + i as usize));
+        }
+        e.g.w32(a.get(10), sid);
+        Ret::V(1)
+    });
+    r.sync(A, "FreeSid", 1, |e, a| {
+        e.heap.free(a.get(0));
+        Ret::V(0)
+    });
+    r.sync(A, "GetLengthSid", 1, |e, a| Ret::V(8 + 4 * e.g.u8(a.get(0) + 1) as u32));
+    r.sync(A, "IsValidSid", 1, |e, a| Ret::V((a.get(0) != 0 && e.g.u8(a.get(0)) == 1 && e.g.u8(a.get(0) + 1) <= 15) as u32));
+    // InitializeSecurityDescriptor(sd, revision): SECURITY_DESCRIPTOR is 20 bytes
+    r.sync(A, "InitializeSecurityDescriptor", 2, |e, a| {
+        e.g.fill(a.get(0), 20, 0);
+        e.g.w8(a.get(0), a.get(1) as u8);
+        Ret::V(1)
+    });
+    // SetSecurityDescriptorDacl(sd, present, acl, defaulted)
+    r.sync(A, "SetSecurityDescriptorDacl", 4, |e, a| {
+        let sd = a.get(0);
+        let mut control = e.g.u16(sd + 2) & !(0x4 | 0x8);
+        if a.get(1) != 0 {
+            control |= 0x4 | if a.get(3) != 0 { 0x8 } else { 0 };
+        }
+        e.g.w16(sd + 2, control);
+        e.g.w32(sd + 16, if a.get(1) != 0 { a.get(2) } else { 0 });
+        Ret::V(1)
+    });
+    // InitializeAcl(acl, size, revision) / AddAccessAllowedAce(acl, rev, mask, sid)
+    r.sync(A, "InitializeAcl", 3, |e, a| {
+        write_acl(e, a.get(0), a.get(1) as u16, a.get(2) as u8);
+        Ret::V(1)
+    });
+    r.sync(A, "AddAccessAllowedAce", 4, |_, _| Ret::V(1));
+    // SetEntriesInAcl(count, entries, old, out): an empty ACL in LocalAlloc memory
+    for name in ["SetEntriesInAclA", "SetEntriesInAclW"] {
+        r.sync(A, name, 4, |e, a| {
+            let Some(acl) = e.heap.alloc(&e.g, &mut e.vm, 8, true) else {
+                return Ret::V(8);
+            };
+            write_acl(e, acl, 8, 2);
+            e.g.w32(a.get(3), acl);
+            Ret::V(0)
+        });
+    }
+    for name in ["SetFileSecurityA", "SetFileSecurityW"] {
+        r.sync(A, name, 3, |_, _| Ret::V(1));
+    }
+    for name in ["SetNamedSecurityInfoA", "SetNamedSecurityInfoW"] {
+        r.sync(A, name, 7, |_, _| Ret::V(0));
+    }
+}
+
+fn write_acl(e: &Emu, acl: u32, size: u16, revision: u8) {
+    e.g.w8(acl, revision);
+    e.g.w8(acl + 1, 0);
+    e.g.w16(acl + 2, size);
+    e.g.w32(acl + 4, 0);
 }
