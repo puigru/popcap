@@ -88,6 +88,7 @@ pub struct Emu {
     /// (SetEvent, ReleaseMutex/Semaphore, thread exit, I/O completion)
     pub signal_gen: u64,
     pub string_cache: HashMap<String, u32>,
+    pub env: api::env::Env,
     pub trace_files: bool,
     pub rand_state: u32,
     pub trace_ring: Vec<(u32, Vec<u32>)>,
@@ -181,6 +182,7 @@ impl Emu {
             named: HashMap::new(),
             signal_gen: 0,
             string_cache: HashMap::new(),
+            env: api::env::default_env(),
             trace_files: false,
             rand_state: 1,
             trace_ring: Vec::new(),

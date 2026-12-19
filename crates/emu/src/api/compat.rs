@@ -257,7 +257,6 @@ pub fn register(r: &mut Registry) {
         }
         Ret::V(0)
     });
-    r.sync(K, "SetEnvironmentVariableW", 2, |_, _| Ret::V(1));
     // WIN32_FILE_ATTRIBUTE_DATA: attributes, three FILETIMEs, size high/low
     fn attributes_ex(e: &mut Emu, p: String, out: u32) -> Ret {
         let attr = if e.vfs.exists_file(&p) {
@@ -492,28 +491,6 @@ fn register_batch2(r: &mut Registry) {
         let name = format!("{}\\{pre}{n:X}.tmp", dir.trim_end_matches('\\'));
         e.g.put_cstr(a.get(3), &name, 260);
         Ret::V(n)
-    });
-    // no environment variables are set
-    for name in ["GetEnvironmentVariableA", "GetEnvironmentVariableW"] {
-        r.sync(K, name, 3, |e, _| {
-            set_last_error(e, 203); // ERROR_ENVVAR_NOT_FOUND
-            Ret::V(0)
-        });
-    }
-    r.sync(K, "ExpandEnvironmentStringsA", 3, |e, a| {
-        let s = e.g.cstr(a.get(0));
-        if a.get(1) != 0 && a.get(2) > s.len() as u32 {
-            e.g.put_cstr(a.get(1), &s, a.get(2));
-        }
-        Ret::V(s.len() as u32 + 1)
-    });
-    r.sync(K, "ExpandEnvironmentStringsW", 3, |e, a| {
-        let s = e.g.wstr(a.get(0));
-        let n = s.encode_utf16().count() as u32;
-        if a.get(1) != 0 && a.get(2) > n {
-            e.g.put_wstr(a.get(1), &s, a.get(2));
-        }
-        Ret::V(n + 1)
     });
     r.sync(K, "FormatMessageA", 7, |e, a| format_message(e, a, false));
     r.sync(K, "FormatMessageW", 7, |e, a| format_message(e, a, true));

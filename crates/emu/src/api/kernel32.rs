@@ -219,11 +219,6 @@ pub fn register(r: &mut Registry) {
         e.g.w32(p, 68);
         Ret::V(0)
     });
-    r.sync(K, "GetEnvironmentStrings", 0, |e, _| cached_str(e, "env", "PATH=C:\\WINDOWS\\system32\0OS=Windows_NT\0", false).into());
-    r.sync(K, "GetEnvironmentStringsW", 0, |e, _| cached_str(e, "envW", "PATH=C:\\WINDOWS\\system32\0OS=Windows_NT\0", true).into());
-    r.sync(K, "FreeEnvironmentStringsA", 1, |_, _| Ret::V(1));
-    r.sync(K, "FreeEnvironmentStringsW", 1, |_, _| Ret::V(1));
-    r.sync(K, "SetEnvironmentVariableA", 2, |_, _| Ret::V(1));
     r.sync(K, "GetVersionExA", 1, |e, a| {
         let p = a.get(0);
         let size = e.g.u32(p);

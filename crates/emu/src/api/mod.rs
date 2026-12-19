@@ -4,6 +4,7 @@
 pub mod advapi32;
 pub mod compat;
 pub mod crt;
+pub mod env;
 pub mod gdi32;
 pub mod helper;
 pub mod kernel32;
@@ -145,6 +146,7 @@ fn registry() -> &'static Registry {
         stdio::register(&mut r);
         compat::register(&mut r);
         version::register(&mut r);
+        env::register(&mut r);
         wide::register(&mut r);
         crate::gfx::register(&mut r);
         r
