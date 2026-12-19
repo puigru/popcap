@@ -12,7 +12,7 @@ use crate::api::{call_guest, ApiDef, ApiFn, Args, Conv, Ret};
 use crate::gfx::{new_object, vtable_in, PixFmt, Surface};
 use crate::process::{with, Emu};
 
-mod fast;
+pub(crate) mod fast;
 
 const D3D_OK: u32 = 0;
 const E_NOINTERFACE: u32 = 0x8000_4002;
@@ -455,6 +455,14 @@ struct Target<'a> {
 fn draw(e: &mut Emu, devobj: u32, kind: u32, verts: &[Vtx], tris: &[[usize; 3]]) {
     let Some(dev) = e.d3d.devices.get(&devobj).cloned() else { return };
     let Some(rt) = e.dd.surfaces.get(&dev.target).cloned() else { return };
+    if kind > 3 && crate::gpu::enabled(e) && draw_gpu(e, &dev, &rt, verts, tris) {
+        return;
+    }
+    // on the CPU: the target and textures must be current in guest memory
+    crate::gpu::cpu_write(e, rt.obj, "Direct3D on the CPU");
+    for t in dev.tex.iter().take(2).filter(|&&t| t != 0) {
+        crate::gpu::need_cpu(e, *t, "Direct3D texture on the CPU");
+    }
     if kind <= 3 {
         draw_points_lines(e, &dev, &rt, kind, verts);
         return;
@@ -526,6 +534,121 @@ fn draw(e: &mut Emu, devobj: u32, kind: u32, verts: &[Vtx], tris: &[[usize; 3]])
         }
     }
 }
+
+/// Draw a triangle list with the host's GPU. False: the state needs the CPU
+/// rasterizer (Z buffer, specular, a second stage, a texture that is also
+/// the target, ...).
+fn draw_gpu(e: &mut Emu, dev: &Device, rt: &Surface, verts: &[Vtx], tris: &[[usize; 3]]) -> bool {
+    use crate::gpu::state::*;
+    let rs = &dev.rs;
+    let st = &dev.tss[0];
+    if rt.fmt == PixFmt::Z16 || (rs[RS_ZENABLE as usize] != 0 && rt.zbuf != 0) || rs[RS_SPECULARENABLE as usize] != 0 || dev.tss[1][TSS_COLOROP] > 1 {
+        return false;
+    }
+    // stage 0 arguments: diffuse, current, texture or texture factor, with modifiers
+    let active = st[TSS_COLOROP] > 1;
+    let args = [st[TSS_COLORARG1], st[TSS_COLORARG2], st[TSS_ALPHAARG1], st[TSS_ALPHAARG2]];
+    if active && args.iter().any(|&a| a & 0xF > 3) {
+        return false;
+    }
+    let tex = if active { dev.tex[0] } else { 0 };
+    let tex_surf = match tex {
+        0 => None,
+        t if t == rt.obj => return false,
+        t => match e.dd.surfaces.get(&t) {
+            Some(s) if s.fmt != PixFmt::Z16 => Some(s.clone()),
+            _ => None,
+        },
+    };
+    let tex_id = match &tex_surf {
+        Some(s) => match crate::gpu::need_gpu(e, s.obj) {
+            0 => return false,
+            id => id,
+        },
+        None => 0,
+    };
+    let target = crate::gpu::gpu_write(e, rt.obj);
+    if target == 0 {
+        return false;
+    }
+    let linear = st[TSS_MAGFILTER] == 2 || st[TSS_MINFILTER] == 2;
+    let (au, av) = if st[TSS_ADDRESSU] != 0 { (st[TSS_ADDRESSU], st[TSS_ADDRESSV]) } else { (st[TSS_ADDRESS], st[TSS_ADDRESS]) };
+    let keyed = rs[RS_COLORKEYENABLE as usize] != 0 && tex_surf.as_ref().is_some_and(|s| s.ck_src.is_some());
+    let mut flags = 0;
+    for (on, f) in [
+        (rs[RS_ALPHABLENDENABLE as usize] != 0, F_BLEND),
+        (rs[RS_ALPHATESTENABLE as usize] != 0, F_ALPHA_TEST),
+        (linear, F_LINEAR),
+        (au >= 3, F_CLAMP_U),
+        (av >= 3, F_CLAMP_V),
+        (keyed, F_KEYED),
+        (keyed && !linear, F_KILL),
+        (rs[RS_SHADEMODE as usize] == 1, F_FLAT),
+        (tex_surf.is_some(), F_TEXTURE),
+        (matches!(rt.fmt, PixFmt::Argb8888 | PixFmt::Argb4444 | PixFmt::Argb1555), F_TARGET_ALPHA),
+    ] {
+        if on {
+            flags |= f;
+        }
+    }
+    let mirror = (au == 2) as u32 | ((av == 2) as u32) << 1;
+    let [vx, vy, vw, vh, _, _] = dev.vp;
+    let clip = (vx.max(0.0), vy.max(0.0), (vx + vw).min(rt.width as f32), (vy + vh).min(rt.height as f32));
+    let mut s = vec![0u32; WORDS];
+    s[TARGET_W] = rt.width;
+    s[TARGET_H] = rt.height;
+    s[FLAGS] = flags;
+    s[SRC_BLEND] = rs[RS_SRCBLEND as usize];
+    s[DST_BLEND] = rs[RS_DESTBLEND as usize];
+    s[ALPHA_FUNC] = rs[RS_ALPHAFUNC as usize];
+    s[ALPHA_REF] = rs[RS_ALPHAREF as usize] & 0xFF;
+    s[COLOR_OP] = st[TSS_COLOROP];
+    s[COLOR_ARG1] = st[TSS_COLORARG1];
+    s[COLOR_ARG2] = st[TSS_COLORARG2];
+    s[ALPHA_OP] = st[TSS_ALPHAOP];
+    s[ALPHA_ARG1] = st[TSS_ALPHAARG1];
+    s[ALPHA_ARG2] = st[TSS_ALPHAARG2];
+    if let Some(t) = &tex_surf {
+        s[TEX_W] = t.width;
+        s[TEX_H] = t.height;
+        if let Some((lo, hi)) = t.ck_src {
+            s[KEY_LO] = crate::gpu::to_argb(t.bpp, t.fmt, lo) & 0xFF_FFFF;
+            s[KEY_HI] = crate::gpu::to_argb(t.bpp, t.fmt, hi) & 0xFF_FFFF;
+        }
+    }
+    s[CLIP_X0] = clip.0.ceil().max(0.0) as u32;
+    s[CLIP_Y0] = clip.1.ceil().max(0.0) as u32;
+    s[CLIP_X1] = ((clip.2 - 1.0).floor() + 1.0).max(0.0) as u32;
+    s[CLIP_Y1] = ((clip.3 - 1.0).floor() + 1.0).max(0.0) as u32;
+    s[TFACTOR] = rs[RS_TEXTUREFACTOR as usize];
+    s[MIRROR] = mirror;
+    // triangles the CPU rasterizer would draw (same culling), flat-shaded ones
+    // reordered so the first vertex is the provoking (last) one
+    let cull = rs[RS_CULLMODE as usize];
+    let flat = flags & F_FLAT != 0;
+    let ti = (st[TSS_TEXCOORDINDEX] & 7) as usize;
+    let mut v: Vec<f32> = Vec::with_capacity(tris.len() * 3 * crate::gpu::VERTEX_FLOATS);
+    for t in tris {
+        let (a, b, c) = (&verts[t[0]], &verts[t[1]], &verts[t[2]]);
+        if a.rhw <= 0.0 || b.rhw <= 0.0 || c.rhw <= 0.0 {
+            continue;
+        }
+        let area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+        if area == 0.0 || !area.is_finite() || (cull == 3 && area < 0.0) || (cull == 2 && area > 0.0) {
+            continue;
+        }
+        let order = if flat { [b, c, a] } else { [a, b, c] };
+        for p in order {
+            v.extend_from_slice(&[p.x, p.y, p.z, p.rhw, p.uv[ti][0], p.uv[ti][1], p.diffuse[0], p.diffuse[1], p.diffuse[2], p.diffuse[3]]);
+        }
+    }
+    let n = (v.len() / crate::gpu::VERTEX_FLOATS) as u32;
+    if n > 0 {
+        e.host.gpu_draw(target, tex_id, s.as_ptr() as usize as u32, v.as_ptr() as usize as u32, n);
+    }
+    true
+}
+
 
 /// Rasterize triangles into "tgt" (the fast path when the state allows it).
 /// Returns whether the fast path drew them.
@@ -943,7 +1066,7 @@ fn device_vtable(e: &mut Emu) -> u32 {
             ("Clear", 7, |e, a| {
                 let Some(d) = e.d3d.devices.get(&a.get(0)).cloned() else { return Ret::V(DDERR_INVALIDPARAMS) };
                 let Some(rt) = e.dd.surfaces.get(&d.target).cloned() else { return Ret::V(DDERR_INVALIDPARAMS) };
-                let (count, rects, flags, color, z) = (a.get(1), a.get(2), a.get(3), a.get(4), f32::from_bits(a.get(5)));
+                let (count, rects, mut flags, color, z) = (a.get(1), a.get(2), a.get(3), a.get(4), f32::from_bits(a.get(5)));
                 let [vx, vy, vw, vh, _, _] = d.vp;
                 let mut list = Vec::new();
                 if count == 0 || rects == 0 {
@@ -954,7 +1077,18 @@ fn device_vtable(e: &mut Emu) -> u32 {
                         list.push((e.g.u32(r) as i32, e.g.u32(r + 4) as i32, e.g.u32(r + 8) as i32, e.g.u32(r + 12) as i32));
                     }
                 }
+                // colour: on the GPU when Direct3D renders there
+                if flags & 1 != 0 && crate::gpu::enabled(e) && !matches!(rt.fmt, PixFmt::Z16) {
+                    let id = crate::gpu::gpu_write(e, rt.obj);
+                    if id != 0 {
+                        let words: Vec<i32> = list.iter().flat_map(|&(l, t, r, b)| [l, t, r, b]).collect();
+                        let alpha = matches!(rt.fmt, PixFmt::Argb8888 | PixFmt::Argb4444 | PixFmt::Argb1555);
+                        e.host.gpu_clear(id, words.as_ptr() as usize as u32, list.len() as u32, color, alpha);
+                        flags &= !1;
+                    }
+                }
                 if flags & 1 != 0 {
+                    crate::gpu::cpu_write(e, rt.obj, "Clear on the CPU");
                     let c = argb(color);
                     let mem = e.g.slice_mut(rt.bits, (rt.pitch * rt.height) as usize);
                     for &(l, t, r, b) in &list {

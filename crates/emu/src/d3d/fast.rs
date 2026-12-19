@@ -68,7 +68,7 @@ fn div255(x: u32) -> u32 {
 }
 
 /// 16-bit pixel -> ARGB8888 (alpha 255 where the format has none)
-fn lut(fmt: PixFmt) -> &'static [u32] {
+pub(crate) fn lut(fmt: PixFmt) -> &'static [u32] {
     static TABLES: [OnceLock<Vec<u32>>; 4] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
     let (i, f): (usize, fn(u32) -> u32) = match fmt {
         PixFmt::Argb1555 => (1, |v| {
@@ -91,7 +91,7 @@ fn lut(fmt: PixFmt) -> &'static [u32] {
 
 /// ARGB8888 -> 16-bit pixel, rounding like the general path's encode
 #[inline(always)]
-fn pack16(fmt: PixFmt, c: u32) -> u16 {
+pub(crate) fn pack16(fmt: PixFmt, c: u32) -> u16 {
     let q = |x: u32, m: u32| (x * m * 2 + 255) / 510;
     let (a, r, g, b) = (c >> 24, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
     (match fmt {

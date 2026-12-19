@@ -7,6 +7,7 @@
 pub mod api;
 pub mod d3d;
 pub mod gfx;
+pub mod gpu;
 pub mod host;
 pub mod mem;
 pub mod native;

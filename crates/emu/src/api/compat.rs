@@ -923,9 +923,10 @@ fn register_more(r: &mut Registry) {
         let p = a.get(2);
         e.g.fill(p + 4, 420, 0);
         e.g.put_cstr(p + 4, "\\\\.\\DISPLAY1", 32);
-        e.g.put_cstr(p + 36, "WebGPU Display Adapter", 128);
+        let gpu = crate::gpu::enabled(e);
+        e.g.put_cstr(p + 36, if gpu { crate::gfx::ADAPTER_NAME } else { "WebGPU Display Adapter" }, 128);
         e.g.w32(p + 164, 0x1 | 0x4); // ATTACHED_TO_DESKTOP | PRIMARY_DEVICE
-        e.g.put_cstr(p + 168, "PCI\\VEN_0000&DEV_0000", 128);
+        e.g.put_cstr(p + 168, if gpu { "PCI\\VEN_10DE&DEV_00F3" } else { "PCI\\VEN_0000&DEV_0000" }, 128);
         Ret::V(1)
     });
     // ------------------------------------------------------------- kernel32

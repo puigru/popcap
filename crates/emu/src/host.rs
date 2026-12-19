@@ -27,4 +27,32 @@ pub trait Host {
     fn replace_function(&mut self, _wasm: &[u8], _idx: u32) -> Result<(), String> {
         Err("tier 2 not supported by this host".into())
     }
+
+    // ---- GPU Direct3D (see gpu.rs). Textures are RGBA8, top row first; they
+    // serve as Direct3D textures and render targets. Pointers are host
+    // linear-memory addresses. A host without a GPU keeps the defaults and
+    // Direct3D is rasterized on the CPU.
+
+    /// Whether Direct3D runs on the host's GPU.
+    fn gpu_available(&self) -> bool {
+        false
+    }
+    /// A new w x h texture; returns its id (non-zero).
+    fn gpu_create(&mut self, _w: u32, _h: u32) -> u32 {
+        0
+    }
+    fn gpu_destroy(&mut self, _id: u32) {}
+    /// Replace a texture's pixels with w x h RGBA8 pixels at "rgba".
+    fn gpu_upload(&mut self, _id: u32, _w: u32, _h: u32, _rgba: u32) {}
+    /// Copy a texture's pixels to w x h RGBA8 pixels at "rgba".
+    fn gpu_read(&mut self, _id: u32, _w: u32, _h: u32, _rgba: u32) {}
+    /// Draw "n" vertices (a triangle list of gpu::VERTEX_FLOATS floats each at
+    /// "verts") into texture "target", sampling texture "tex" (0: none), with
+    /// the gpu::state words at "state".
+    fn gpu_draw(&mut self, _target: u32, _tex: u32, _state: u32, _verts: u32, _n: u32) {}
+    /// Fill "n" rectangles (x0, y0, x1, y1 as i32 at "rects") of a texture
+    /// with an ARGB colour; the alpha channel only if "alpha".
+    fn gpu_clear(&mut self, _target: u32, _rects: u32, _n: u32, _argb: u32, _alpha: bool) {}
+    /// Show the w x h region at (x, y) of a texture as the next frame.
+    fn gpu_present(&mut self, _id: u32, _x: u32, _y: u32, _w: u32, _h: u32) {}
 }

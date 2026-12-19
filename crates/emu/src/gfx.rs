@@ -53,6 +53,8 @@ pub struct Surface {
     pub fmt: PixFmt,
     /// attached Z-buffer surface (Direct3D)
     pub zbuf: u32,
+    /// the copy in a host texture (Direct3D on the GPU)
+    pub gpu: crate::gpu::GpuSurf,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,9 +80,15 @@ pub struct DirectDraw {
     pub clippers: HashMap<u32, u32>,
     /// 32-bit staging copy of a 16-bit primary surface for the host
     pub present_buf: Vec<u8>,
+    /// RGBA8 staging pixels for texture uploads and read-backs
+    pub gpu_buf: Vec<u8>,
 }
 
 const DDERR_VERTICALBLANKINPROGRESS: u32 = 0x8876_0219;
+
+/// The display adapter reported to games (DirectDraw and EnumDisplayDevices).
+pub(crate) const ADAPTER_NAME: &str = "NVIDIA GeForce 6600";
+const ADAPTER_GUID: [u8; 16] = [0xD7, 0xB7, 0x1E, 0x3E, 0x40, 0xB3, 0x11, 0xCF, 0x8C, 0x6E, 0x0F, 0x3A, 0x47, 0x9C, 0x6A, 0x21];
 
 /// A 60 Hz beam derived from the clock: (scanline, in vertical blank).
 /// Games that time their drawing by polling the scanline need it to move.
@@ -224,12 +232,29 @@ fn dd7_vtable_base(e: &mut Emu) -> u32 {
             ("RestoreAllSurfaces", 1, ok),
             ("TestCooperativeLevel", 1, ok),
             ("GetDeviceIdentifier", 3, |e, a| {
+                // With Direct3D on the GPU: a plausible adapter of the era, as
+                // Wine reports one (PopCap's D3DTester enables 3D only for
+                // descriptions naming nvidia or radeon; a non-zero GUID makes
+                // saved test results re-run). Without it, an adapter games do
+                // not use for 3D: software rasterized Direct3D is slower than
+                // their own 2D renderers.
                 let p = a.get(1);
                 e.g.fill(p, 1072, 0);
-                e.g.put_cstr(p, "display", 512);
-                e.g.put_cstr(p + 512, "WebGPU", 512);
+                if !crate::gpu::enabled(e) {
+                    e.g.put_cstr(p, "display", 512);
+                    e.g.put_cstr(p + 512, "WebGPU", 512);
+                    e.g.w32(p + 1032, 0x10DE);
+                    e.g.w32(p + 1036, 0x0001);
+                    return Ret::V(DD_OK);
+                }
+                e.g.put_cstr(p, "nv4_disp.dll", 512);
+                e.g.put_cstr(p + 512, ADAPTER_NAME, 512);
+                // driver 6.14.10.9371
+                e.g.w32(p + 1024, (10 << 16) | 9371);
+                e.g.w32(p + 1028, (6 << 16) | 14);
                 e.g.w32(p + 1032, 0x10DE);
-                e.g.w32(p + 1036, 0x0001);
+                e.g.w32(p + 1036, 0x00F3); // GeForce 6600
+                e.g.write(p + 1048, &ADAPTER_GUID);
                 Ret::V(DD_OK)
             }),
             ("StartModeTest", 4, unimpl),
@@ -543,6 +568,7 @@ fn surf_vtable(e: &mut Emu) -> u32 {
                 }
             }),
             ("GetDC", 2, |e, a| {
+                crate::gpu::cpu_write(e, a.get(0), "GetDC");
                 let dc = crate::api::gdi32::surface_dc(e, a.get(0));
                 if let Some(s) = e.dd.surfaces.get_mut(&a.get(0)) {
                     s.dc = dc;
@@ -566,6 +592,15 @@ fn surf_vtable(e: &mut Emu) -> u32 {
             ("Initialize", 3, ok),
             ("IsLost", 1, ok),
             ("Lock", 5, |e, a| {
+                // DDLOCK_READONLY leaves the GPU copy current; PopCap's
+                // pipeline flush (unlocked again at once) reads nothing
+                if a.get(3) & 0x10 != 0 && lock_released_at_once(e, e.g.u32(a.esp)) {
+                    // no read-back: the guest copy stays stale
+                } else if a.get(3) & 0x10 != 0 {
+                    crate::gpu::need_cpu(e, a.get(0), "Lock (read only)");
+                } else {
+                    crate::gpu::cpu_write(e, a.get(0), "Lock");
+                }
                 let Some(s) = e.dd.surfaces.get(&a.get(0)).cloned() else { return Ret::V(DDERR_INVALIDPARAMS) };
                 write_desc(e, a.get(2), &s, true);
                 if a.get(1) != 0 {
@@ -631,6 +666,9 @@ fn surf_vtable(e: &mut Emu) -> u32 {
                 if flags & 0x800 != 0 {
                     s.bits = bits;
                 }
+                // the guest memory is the surface now
+                s.gpu.cpu_valid = true;
+                s.gpu.gpu_valid = false;
                 Ret::V(DD_OK)
             }),
             ("SetPrivateData", 5, unimpl),
@@ -648,6 +686,42 @@ fn surf_vtable(e: &mut Emu) -> u32 {
         ],
     )
 }
+
+/// Whether the code at "ret" (after a read-only Lock) releases the lock with
+/// its next COM call, IDirectDrawSurface7::Unlock (vtable offset 0x80),
+/// doing nothing but pushes, register loads and a success check before it.
+/// That is the idiom PopCap uses to make the driver finish drawing
+/// ("Lock(READONLY); Unlock"): no pixel is read, so a GPU frame need not be
+/// read back for it.
+fn lock_released_at_once(e: &Emu, ret: u32) -> bool {
+    use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
+    let mut code = [0u8; 96];
+    e.g.read(ret, &mut code);
+    let mut d = Decoder::with_ip(32, &code, ret as u64, DecoderOptions::NONE);
+    let mut unlock_in = None;
+    let slot = |ins: &iced_x86::Instruction| ins.memory_displacement32() == 0x80 && ins.memory_index() == Register::None && ins.memory_base() != Register::None;
+    for _ in 0..16 {
+        let ins = d.decode();
+        match ins.mnemonic() {
+            Mnemonic::Push | Mnemonic::Test | Mnemonic::Cmp | Mnemonic::Jl | Mnemonic::Js | Mnemonic::Jne | Mnemonic::Je => {}
+            Mnemonic::Mov if ins.op0_kind() == OpKind::Register => {
+                if ins.op1_kind() == OpKind::Memory && slot(&ins) {
+                    unlock_in = Some(ins.op0_register());
+                }
+            }
+            Mnemonic::Call => {
+                return match ins.op0_kind() {
+                    OpKind::Register => unlock_in == Some(ins.op0_register()),
+                    OpKind::Memory => slot(&ins),
+                    _ => false,
+                };
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 
 fn write_desc(e: &Emu, p: u32, s: &Surface, with_ptr: bool) {
     let size = e.g.u32(p).clamp(108, 124);
@@ -751,11 +825,14 @@ fn surf_release(e: &mut Emu, a: &Args) -> Ret {
         None => None,
     };
     if let Some((bits, back)) = free {
-        e.dd.surfaces.remove(&o);
+        if let Some(s) = e.dd.surfaces.remove(&o) {
+            crate::gpu::release(e, s.gpu);
+        }
         e.heap.free(bits);
         e.heap.free(o);
         if back != 0 {
             if let Some(b) = e.dd.surfaces.remove(&back) {
+                crate::gpu::release(e, b.gpu);
                 e.heap.free(b.bits);
                 e.heap.free(back);
             }
@@ -853,6 +930,51 @@ fn fill(e: &Emu, dst: &Surface, r: Rect, color: u32) {
     }
 }
 
+/// A blit with the host's GPU when either surface's current pixels are in a
+/// texture (a Direct3D frame copied to another surface): a textured quad,
+/// point sampled like the CPU blitter, colour key as Direct3D's. False: blit
+/// on the CPU.
+fn blt_gpu(e: &mut Emu, dst: &Surface, dr: Rect, src: &Surface, sr: Rect, key: Option<(u32, u32)>) -> bool {
+    use crate::gpu::state::*;
+    let on_gpu = |s: &Surface| !s.gpu.cpu_valid;
+    if !crate::gpu::enabled(e) || src.obj == dst.obj || !(on_gpu(src) || on_gpu(dst)) || matches!(src.fmt, PixFmt::Z16) || matches!(dst.fmt, PixFmt::Z16) {
+        return false;
+    }
+    if dr.r <= dr.l || dr.b <= dr.t || sr.r <= sr.l || sr.b <= sr.t {
+        return true;
+    }
+    let tex = crate::gpu::need_gpu(e, src.obj);
+    let target = if tex != 0 { crate::gpu::gpu_write(e, dst.obj) } else { 0 };
+    if target == 0 {
+        return false;
+    }
+    let mut s = vec![0u32; WORDS];
+    s[TARGET_W] = dst.width;
+    s[TARGET_H] = dst.height;
+    s[FLAGS] = F_TEXTURE | F_CLAMP_U | F_CLAMP_V | if key.is_some() { F_KEYED | F_KILL } else { 0 } | if matches!(dst.fmt, PixFmt::Argb8888 | PixFmt::Argb4444 | PixFmt::Argb1555) { F_TARGET_ALPHA } else { 0 };
+    s[COLOR_OP] = 2; // SELECTARG1: texture
+    s[COLOR_ARG1] = 2;
+    s[ALPHA_OP] = 2;
+    s[ALPHA_ARG1] = 2;
+    if let Some((lo, hi)) = key {
+        s[KEY_LO] = crate::gpu::to_argb(src.bpp, src.fmt, lo) & 0xFF_FFFF;
+        s[KEY_HI] = crate::gpu::to_argb(src.bpp, src.fmt, hi) & 0xFF_FFFF;
+    }
+    s[TEX_W] = src.width;
+    s[TEX_H] = src.height;
+    s[CLIP_X1] = dst.width;
+    s[CLIP_Y1] = dst.height;
+    // pixel centres are at integer coordinates: the quad's edges are half a pixel off
+    let (x0, y0, x1, y1) = (dr.l as f32 - 0.5, dr.t as f32 - 0.5, dr.r as f32 - 0.5, dr.b as f32 - 0.5);
+    let (u0, v0, u1, v1) = (sr.l as f32 / src.width as f32, sr.t as f32 / src.height as f32, sr.r as f32 / src.width as f32, sr.b as f32 / src.height as f32);
+    let corner = |x: f32, y: f32, u: f32, v: f32| [x, y, 0.0, 1.0, u, v, 1.0, 1.0, 1.0, 1.0];
+    let quad = [corner(x0, y0, u0, v0), corner(x1, y0, u1, v0), corner(x0, y1, u0, v1), corner(x1, y0, u1, v0), corner(x1, y1, u1, v1), corner(x0, y1, u0, v1)];
+    let verts: Vec<f32> = quad.iter().flatten().copied().collect();
+    e.host.gpu_draw(target, tex, s.as_ptr() as usize as u32, verts.as_ptr() as usize as u32, 6);
+    true
+}
+
+
 fn surf_blt(e: &mut Emu, a: &Args) -> Ret {
     let Some(dst) = e.dd.surfaces.get(&a.get(0)).cloned() else { return Ret::V(DDERR_INVALIDPARAMS) };
     let flags = a.get(4);
@@ -867,9 +989,29 @@ fn surf_blt(e: &mut Emu, a: &Args) -> Ret {
         let (wx, wy) = window_origin(e);
         dr = Rect { l: dr.l - wx, t: dr.t - wy, r: dr.r - wx, b: dr.b - wy };
     }
+    // a frame rendered on the GPU copied to the screen: show the texture
+    if dst.primary && flags & (0x400 | 0x8000 | 0x10000) == 0 {
+        if let Some(src) = e.dd.surfaces.get(&a.get(2)).cloned() {
+            let sr = read_rect(e, a.get(3), &src);
+            if !src.gpu.cpu_valid && sr.r - sr.l == dr.r - dr.l && sr.b - sr.t == dr.b - dr.t && sr.l >= 0 && sr.t >= 0 && sr.r <= src.width as i32 && sr.b <= src.height as i32 && sr.r > sr.l && sr.b > sr.t {
+                present_texture(e, src.gpu.id, sr.l as u32, sr.t as u32, (sr.r - sr.l) as u32, (sr.b - sr.t) as u32);
+                return Ret::V(DD_OK);
+            }
+        }
+    }
     if flags & 0x400 != 0 {
         let color = e.g.u32(a.get(5) + 80);
-        fill(e, &dst, dr, color);
+        // a fill of a surface whose pixels are on the GPU stays there
+        if crate::gpu::enabled(e) && !dst.gpu.cpu_valid && !matches!(dst.fmt, PixFmt::Z16) {
+            let id = crate::gpu::gpu_write(e, dst.obj);
+            let argb = crate::gpu::to_argb(dst.bpp, dst.fmt, color);
+            let rect = [dr.l, dr.t, dr.r, dr.b];
+            let alpha = matches!(dst.fmt, PixFmt::Argb8888 | PixFmt::Argb4444 | PixFmt::Argb1555);
+            e.host.gpu_clear(id, rect.as_ptr() as usize as u32, 1, argb, alpha);
+        } else {
+            crate::gpu::cpu_write(e, dst.obj, "Blt fill");
+            fill(e, &dst, dr, color);
+        }
     } else if a.get(2) != 0 {
         let Some(src) = e.dd.surfaces.get(&a.get(2)).cloned() else { return Ret::V(DDERR_INVALIDPARAMS) };
         let sr = read_rect(e, a.get(3), &src);
@@ -881,7 +1023,11 @@ fn surf_blt(e: &mut Emu, a: &Args) -> Ret {
         } else {
             None
         };
-        blit(e, &dst, dr, &src, sr, key);
+        if !blt_gpu(e, &dst, dr, &src, sr, key) {
+            crate::gpu::need_cpu(e, src.obj, "Blt source");
+            crate::gpu::cpu_write(e, dst.obj, "Blt destination");
+            blit(e, &dst, dr, &src, sr, key);
+        }
     }
     if dst.primary {
         present(e, dst.obj);
@@ -896,7 +1042,11 @@ fn surf_blt_fast(e: &mut Emu, a: &Args) -> Ret {
     let (x, y) = (a.i(1), a.i(2));
     let dr = Rect { l: x, t: y, r: x + sr.r - sr.l, b: y + sr.b - sr.t };
     let key = if a.get(5) & 1 != 0 { src.ck_src } else { None };
-    blit(e, &dst, dr, &src, sr, key);
+    if !blt_gpu(e, &dst, dr, &src, sr, key) {
+        crate::gpu::need_cpu(e, src.obj, "BltFast source");
+        crate::gpu::cpu_write(e, dst.obj, "BltFast destination");
+        blit(e, &dst, dr, &src, sr, key);
+    }
     if dst.primary {
         present(e, dst.obj);
     }
@@ -907,9 +1057,11 @@ fn surf_flip(e: &mut Emu, a: &Args) -> Ret {
     let Some(front) = e.dd.surfaces.get(&a.get(0)).cloned() else { return Ret::V(DDERR_INVALIDPARAMS) };
     if front.back != 0 {
         // swap the pixel buffers of front and back
-        let back_bits = e.dd.surfaces[&front.back].bits;
-        e.dd.surfaces.get_mut(&front.back).unwrap().bits = front.bits;
-        e.dd.surfaces.get_mut(&front.obj).unwrap().bits = back_bits;
+        let (back_bits, back_gpu) = (e.dd.surfaces[&front.back].bits, e.dd.surfaces[&front.back].gpu);
+        let b = e.dd.surfaces.get_mut(&front.back).unwrap();
+        (b.bits, b.gpu) = (front.bits, front.gpu);
+        let f = e.dd.surfaces.get_mut(&front.obj).unwrap();
+        (f.bits, f.gpu) = (back_bits, back_gpu);
     }
     present(e, front.obj);
     Ret::V(DD_OK)
@@ -929,6 +1081,10 @@ fn present(e: &mut Emu, primary: u32) {
         Some(win) if !e.dd.fullscreen => (win.w.clamp(1, s.width as i32) as u32, win.h.clamp(1, s.height as i32) as u32),
         _ => (s.width, s.height),
     };
+    if !s.gpu.cpu_valid {
+        present_texture(e, s.gpu.id, 0, 0, w, h);
+        return;
+    }
     e.dd.frames += 1;
     if e.trace_api.contains("fpucw") && e.dd.frames % 100 == 0 {
         let cw = e.thread().u32(x86jit::abi::FPU_CW);
@@ -958,6 +1114,13 @@ fn present(e: &mut Emu, primary: u32) {
     };
     e.host.present(&frame);
     // pace the game to the display: the next host call after a present waits for a frame
+    e.thread().frame_pending = true;
+}
+
+/// Show a region of a host texture (a frame rendered on the GPU).
+fn present_texture(e: &mut Emu, id: u32, x: u32, y: u32, w: u32, h: u32) {
+    e.dd.frames += 1;
+    e.host.gpu_present(id, x, y, w, h);
     e.thread().frame_pending = true;
 }
 
