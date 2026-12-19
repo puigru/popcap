@@ -1,4 +1,4 @@
-// PopCap Arcade: library (covers on a 3D grid) and player.
+// PopCap Arcade: library (an endless grid of covers) and player.
 import * as store from './js/store.js';
 import { downloadInstaller, sha256Hex } from './js/download.js';
 import { extractInstaller } from './js/extract.js';
@@ -6,7 +6,7 @@ import { createPresenter } from './js/presenter.js';
 import { createGpu3d } from './js/gpu3d.js';
 import { bootGame, jspiSupported, INPUT } from './js/runtime.js';
 import { groupCatalog, groupKey, variantLabel } from './js/catalog.js';
-import { createCoverflow } from './js/coverflow.js';
+import { createInfinityGrid } from './js/infinity-grid.js';
 import { toggleMenu, closeMenu, menuOpen } from './js/menu.js';
 
 const $ = (s) => document.querySelector(s);
@@ -36,7 +36,7 @@ function renderLibrary() {
     cover: 'covers/' + g.key + '.webp',
     search: (g.title + ' ' + g.variants.map((v) => v.installer + ' ' + v.game_dir).join(' ')).toLowerCase(),
   }));
-  flow = createCoverflow($('#scene'), { onFocus: caption, onActivate: (g) => play(variantOf(g)) });
+  flow = createInfinityGrid($('#scene'), { onFocus: caption, onActivate: (g) => play(variantOf(g)) });
   flow.setItems(games);
   // the last game played, else the middle of the library (covers on both sides)
   const last = games.find((g) => g.key === localStorage.getItem('arcade.last')) ?? games[Math.floor(games.length / 2)];
