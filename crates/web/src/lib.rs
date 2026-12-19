@@ -452,8 +452,18 @@ pub fn rt_start(exe: &str, trace: &str) -> Result<(), JsValue> {
 pub fn rt_stats() -> String {
     with(|e| {
         let s = &e.stats;
-        let mut top: Vec<(&String, &u64)> = s.api_counts.iter().collect();
-        top.sort_by(|a, b| b.1.cmp(a.1));
+        // per-thunk call counts, merged by name, plus the callback/resume counters
+        let mut counts: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
+        for t in &e.thunks {
+            if t.calls > 0 {
+                *counts.entry(t.name.as_str()).or_default() += t.calls;
+            }
+        }
+        for (k, v) in &s.api_counts {
+            *counts.entry(k.as_str()).or_default() += v;
+        }
+        let mut top: Vec<(&str, u64)> = counts.into_iter().collect();
+        top.sort_by(|a, b| b.1.cmp(&a.1));
         let top: Vec<String> = top.iter().take(12).map(|(k, v)| format!("{k}={v}")).collect();
         let codes = if s.codes.is_empty() {
             String::new()

@@ -423,7 +423,7 @@ pub fn dispatch(cpu: u32, raw_id: u32) -> u32 {
             }
         }
         let name = &e.thunks[id as usize].name;
-        if e.trace_api.contains(name) || e.trace_api.contains("*") {
+        if !e.trace_api.is_empty() && (e.trace_api.contains(name) || e.trace_api.contains("*")) {
             let esp = e.cpu_reg(cpu, 4);
             let a = read_args(e, esp, 4);
             let mut msg = format!("[{:x}] {}!{}({:x?}) from {:#x}", e.current, e.thunks[id as usize].dll, name, &a.v[..4.min(a.v.len())], e.g.u32(esp));
@@ -432,7 +432,7 @@ pub fn dispatch(cpu: u32, raw_id: u32) -> u32 {
             }
             e.log(&msg);
         }
-        *e.stats.api_counts.entry(e.thunks[id as usize].name.clone()).or_default() += 1;
+        e.thunks[id as usize].calls += 1;
         match def.func {
             ApiFn::Sync(f) => {
                 let esp = e.cpu_reg(cpu, 4);

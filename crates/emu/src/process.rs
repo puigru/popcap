@@ -33,6 +33,8 @@ pub struct Thunk {
     pub dll: String,
     pub name: String,
     pub def: Option<ApiDef>,
+    /// calls so far (statistics)
+    pub calls: u64,
 }
 
 pub struct Emu {
@@ -277,7 +279,7 @@ impl Emu {
         }
         let def = api::lookup_api(&key.0, name);
         let id = self.thunks.len() as u32;
-        self.thunks.push(Thunk { dll: key.0.clone(), name: name.to_string(), def });
+        self.thunks.push(Thunk { dll: key.0.clone(), name: name.to_string(), def, calls: 0 });
         self.thunk_by_name.insert(key, id);
         self.pending_thunks.push(id);
         Self::thunk_addr(id)
@@ -289,7 +291,7 @@ impl Emu {
     pub fn wrap_export(&mut self, name: &str, target: u32, nargs: u32) -> u32 {
         let def = api::ApiDef { nargs, conv: api::Conv::Stdcall, func: api::ApiFn::Async(|_| api::boxed(async { api::Ret::V(0) })) };
         let id = self.thunks.len() as u32;
-        self.thunks.push(Thunk { dll: "EMUWRAP".into(), name: name.to_string(), def: Some(def) });
+        self.thunks.push(Thunk { dll: "EMUWRAP".into(), name: name.to_string(), def: Some(def), calls: 0 });
         self.pending_thunks.push(id);
         self.wraps.insert(id, (name.to_string(), target));
         Self::thunk_addr(id)
@@ -322,7 +324,7 @@ impl Emu {
             return Self::thunk_addr(id);
         }
         let id = self.thunks.len() as u32;
-        self.thunks.push(Thunk { dll: dll.into(), name: name.into(), def: Some(def) });
+        self.thunks.push(Thunk { dll: dll.into(), name: name.into(), def: Some(def), calls: 0 });
         self.thunk_by_name.insert(key, id);
         self.pending_thunks.push(id);
         Self::thunk_addr(id)
