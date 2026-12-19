@@ -110,6 +110,8 @@ pub struct User {
     pub cursor_images: HashMap<u32, CursorImage>,
     /// bumped whenever the cursor's look may have changed (the embedding polls it)
     pub cursor_gen: u32,
+    /// windows hooks installed (SetWindowsHookEx; they are never called)
+    pub hooks: u32,
     pub keys: Vec<bool>,
     pub reg_messages: HashMap<String, u32>,
     pub quit: Option<u32>,
@@ -829,6 +831,18 @@ pub fn register(r: &mut Registry) {
     // warping moves the cursor and, as on Windows, produces a mouse move
     // the cursor never leaves the game window: no WM_MOUSELEAVE to schedule
     r.sync(U, "TrackMouseEvent", 1, |_, _| Ret::V(1));
+    // Hooks: games install a low-level keyboard hook during play to swallow
+    // the Windows keys. The browser never delivers those keys, and input goes
+    // to the window's messages, so a hook is accepted and never called.
+    for name in ["SetWindowsHookExA", "SetWindowsHookExW"] {
+        r.sync(U, name, 4, |e, a| {
+            e.user.hooks += 1;
+            e.log(&format!("SetWindowsHookEx(type {}) accepted (hooks are not called)", a.i(0)));
+            Ret::V(0x000A_0000 + e.user.hooks)
+        });
+    }
+    r.sync(U, "UnhookWindowsHookEx", 1, |_, _| Ret::V(1));
+    r.sync(U, "CallNextHookEx", 4, |_, _| Ret::V(0));
     r.sync(U, "SetCursorPos", 2, |e, a| {
         let Some((hwnd, wx, wy)) = e.user.main_window().map(|w| (w.hwnd, w.x, w.y)) else { return Ret::V(1) };
         let (x, y) = (a.i(0) - wx, a.i(1) - wy);
