@@ -543,6 +543,8 @@ pub fn register(r: &mut Registry) {
             }
         }
         e.objects.remove(h);
+        // a closed mutex or event gives up its name: creating it again makes a new one
+        e.named.retain(|_, v| *v != h);
         Ret::V(1)
     });
     r.sync(K, "DuplicateHandle", 7, |e, a| {
