@@ -55,8 +55,8 @@ pub fn helper(cpu: u32, id: i32, a: u32, b: u32) -> u32 {
             let leaf = a;
             let regs: [u32; 4] = match leaf {
                 0 => [1, u32::from_le_bytes(*b"Genu"), u32::from_le_bytes(*b"ntel"), u32::from_le_bytes(*b"ineI")],
-                // family 6 model 3; FPU, TSC, CX8, CMOV.  No MMX/SSE: games take their x87 paths.
-                1 => [0x0000_0633, 0, 0, 0x0000_8111],
+                // a Pentium M (family 6 model 13): FPU, TSC, CX8, CMOV, MMX, FXSR, SSE, SSE2
+                1 => [0x0000_06D8, 0, 0, 0x0780_8111],
                 _ => [0, 0, 0, 0],
             };
             let _ = b;
