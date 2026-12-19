@@ -95,7 +95,10 @@ pub fn inline_leaf_calls(f: &mut Function, src: &dyn CodeSource) -> Vec<(u32, u3
                 let exit = next_syn;
                 next_syn += 1;
                 nb.term = Term::Branch(eq, ret, exit);
-                f.blocks.insert(exit, Block { addr: exit, end: b.end, insts: Vec::new(), term: Term::JumpInd(v), guest_insns: 0, back_edge: false });
+                // a return elsewhere (non-local exit) leaves through the
+                // caller's return path: only registers and DF stay live
+                // there, so the inlined body does not compute flags for it
+                f.blocks.insert(exit, Block { addr: exit, end: b.end, insts: Vec::new(), term: Term::Return(v), guest_insns: 0, back_edge: false });
             }
             f.blocks.insert(nb.addr, nb);
         }
