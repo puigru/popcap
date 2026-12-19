@@ -513,11 +513,7 @@ impl Emu {
         };
         let name = format!("x86_{addr:08x}");
         let ll = x86jit::llvm::emit_module(&[(name.as_str(), &f)], &opts);
-        // the module's own data + shadow stack live in a private region
-        let region: &'static mut [u8] = Box::leak(vec![0u8; x86jit::llvm::MODULE_REGION as usize + 16].into_boxed_slice());
-        let base = (region.as_ptr() as usize as u32).div_ceil(16) * 16;
-        let ld = x86jit::llvm::wasm_ld_region_args(base);
-        if self.host.tier2_compile(addr, idx, &ll, &ld) {
+        if self.host.tier2_compile(addr, idx, &ll) {
             self.tier2_pending.insert(addr, idx);
             self.stats.tier2_requested += 1;
         } else {
@@ -541,15 +537,18 @@ impl Emu {
             return;
         }
         // data + stack must fit the region reserved for the module
-        match x86jit::llvm::data_segment_bytes(wasm) {
-            Some(n) if n + x86jit::llvm::MODULE_STACK + 64 <= x86jit::llvm::MODULE_REGION => {}
+        match x86jit::llvm::module_layout(wasm) {
+            Some((n, false)) if n + x86jit::llvm::MODULE_STACK + 64 <= x86jit::llvm::MODULE_REGION => {}
             other => {
                 self.stats.tier2_failed += 1;
-                self.log(&format!("tier 2: {addr:#x} rejected (data segments {other:?} bytes)"));
+                self.log(&format!("tier 2: {addr:#x} rejected (data segments, element section: {other:?})"));
                 return;
             }
         }
-        match self.host.replace_function(wasm, idx) {
+        // the module's own data + shadow stack live in a private region
+        let region: &'static mut [u8] = Box::leak(vec![0u8; x86jit::llvm::MODULE_REGION as usize + 16].into_boxed_slice());
+        let base = (region.as_ptr() as usize as u32).div_ceil(16) * 16;
+        match self.host.replace_function(wasm, idx, base, base + x86jit::llvm::MODULE_REGION) {
             Ok(()) => {
                 self.stats.tier2_installed += 1;
                 if self.trace_api.contains("tier2") {

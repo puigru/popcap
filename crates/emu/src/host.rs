@@ -16,15 +16,15 @@ pub trait Host {
     /// Persist a file written by the game (save games, settings).
     fn persist(&mut self, path: &str, data: &[u8]);
     /// Tier 2: compile LLVM IR for the function at table index "idx" in the
-    /// background; the embedding later calls Emu::install_tier2.  "ld_args"
-    /// are extra wasm-ld arguments (the module's private data/stack region).
-    /// Returns false when no compiler is available.
-    fn tier2_compile(&mut self, _addr: u32, _idx: u32, _llvm_ir: &str, _ld_args: &[String]) -> bool {
+    /// background (or find the module in a cache); the embedding later calls
+    /// Emu::install_tier2. Returns false when no compiler is available.
+    fn tier2_compile(&mut self, _addr: u32, _idx: u32, _llvm_ir: &str) -> bool {
         false
     }
-    /// Instantiate a tier-2 module (wasm-ld output: imports "env".memory and
-    /// "env".__indirect_function_table) and put its export "f" at table index "idx".
-    fn replace_function(&mut self, _wasm: &[u8], _idx: u32) -> Result<(), String> {
+    /// Instantiate a tier-2 module (wasm-ld PIE output, see x86jit::llvm::wasm_ld_args)
+    /// with its data at "memory_base" and its stack below "stack_top", then put
+    /// its export "x86_*" at table index "idx".
+    fn replace_function(&mut self, _wasm: &[u8], _idx: u32, _memory_base: u32, _stack_top: u32) -> Result<(), String> {
         Err("tier 2 not supported by this host".into())
     }
 

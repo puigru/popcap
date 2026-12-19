@@ -22,15 +22,32 @@ use crate::opt::{self, flag_bit, reg_bit, Live};
 use crate::Options;
 
 /// clang arguments (after "clang") to compile "<in>.ll" to a wasm object.
-pub const CLANG_ARGS: &[&str] =
-    &["--target=wasm32", "-O2", "-mtail-call", "-mbulk-memory", "-mnontrapping-fptoint", "-msign-ext", "-msimd128", "-Wno-override-module", "-c"];
+/// Position independent: see [wasm_ld_args].
+pub const CLANG_ARGS: &[&str] = &[
+    "--target=wasm32",
+    "-O2",
+    "-fPIC",
+    "-mtail-call",
+    "-mbulk-memory",
+    "-mnontrapping-fptoint",
+    "-msign-ext",
+    "-msimd128",
+    "-Wno-override-module",
+    "-c",
+];
 
-/// wasm-ld arguments that link the object into a module importing the
-/// runtime's memory ("env"."memory") and function table
+/// wasm-ld arguments that link the object into a position-independent module
+/// importing the runtime's memory ("env"."memory") and function table
 /// ("env"."__indirect_function_table") and exporting the given functions.
+/// Its data and shadow stack go wherever the runtime puts them at
+/// instantiation ("env"."__memory_base", "env"."__stack_pointer"; see
+/// [MODULE_REGION]), so a linked module can be cached and reused in any
+/// session. "__table_base" is unused (the modules have no element segments).
 pub fn wasm_ld_args(exports: &[String]) -> Vec<String> {
-    let mut a: Vec<String> =
-        ["--no-entry", "--import-memory", "--import-table", "--allow-undefined", "--strip-all"].iter().map(|s| s.to_string()).collect();
+    let mut a: Vec<String> = ["--experimental-pic", "-pie", "--no-entry", "--import-memory", "--import-table", "--allow-undefined", "--strip-all"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     for e in exports {
         a.push(format!("--export={e}"));
     }
@@ -44,13 +61,9 @@ pub fn wasm_ld_args(exports: &[String]) -> Vec<String> {
 pub const MODULE_REGION: u32 = 16 << 10;
 pub const MODULE_STACK: u32 = 4 << 10;
 
-/// wasm-ld arguments placing a module's data at "base" followed by its stack.
-pub fn wasm_ld_region_args(base: u32) -> Vec<String> {
-    vec![format!("--global-base={base}"), "-z".into(), format!("stack-size={MODULE_STACK}")]
-}
-
-/// Bytes of active data segments in a wasm module (None if it cannot be parsed).
-pub fn data_segment_bytes(wasm: &[u8]) -> Option<u32> {
+/// Bytes of the data section and whether the module has an element section
+/// (None if it cannot be parsed).
+pub fn module_layout(wasm: &[u8]) -> Option<(u32, bool)> {
     fn leb(b: &[u8], i: &mut usize) -> Option<u32> {
         let (mut r, mut s) = (0u32, 0);
         loop {
@@ -64,7 +77,7 @@ pub fn data_segment_bytes(wasm: &[u8]) -> Option<u32> {
         }
     }
     let mut i = 8;
-    let mut total = 0;
+    let (mut total, mut elems) = (0, false);
     while i < wasm.len() {
         let id = wasm[i];
         i += 1;
@@ -72,9 +85,10 @@ pub fn data_segment_bytes(wasm: &[u8]) -> Option<u32> {
         if id == 11 {
             total += n as u32;
         }
+        elems |= id == 9;
         i += n;
     }
-    Some(total)
+    Some((total, elems))
 }
 
 /// One LLVM module holding the given functions (name, IR).

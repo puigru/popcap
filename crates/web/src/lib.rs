@@ -78,22 +78,37 @@ impl WebHost {
 }
 
 impl Host for WebHost {
-    fn tier2_compile(&mut self, addr: u32, idx: u32, llvm_ir: &str, ld_args: &[String]) -> bool {
+    fn tier2_compile(&mut self, addr: u32, idx: u32, llvm_ir: &str) -> bool {
         let cb = glue(|g| get(&g.callbacks, "tier2"));
         match cb.dyn_ref::<Function>() {
-            Some(f) => {
-                let extra = Array::new();
-                for a in ld_args {
-                    extra.push(&JsValue::from_str(a));
-                }
-                let args = Array::of4(&addr.into(), &idx.into(), &JsValue::from_str(llvm_ir), &extra);
-                f.apply(&JsValue::NULL, &args).map(|r| r.is_truthy()).unwrap_or(false)
-            }
+            Some(f) => f.call3(&JsValue::NULL, &addr.into(), &idx.into(), &JsValue::from_str(llvm_ir)).map(|r| r.is_truthy()).unwrap_or(false),
             None => false,
         }
     }
-    fn replace_function(&mut self, wasm: &[u8], idx: u32) -> Result<(), String> {
-        let exports = self.instantiate(wasm)?;
+    fn replace_function(&mut self, wasm: &[u8], idx: u32, memory_base: u32, stack_top: u32) -> Result<(), String> {
+        // the shared imports plus this module's position (PIE: see x86jit::llvm::wasm_ld_args)
+        let base_imports = glue(|g| g.imports.clone());
+        let imports = Object::new();
+        for k in Object::keys(&base_imports).iter() {
+            let _ = Reflect::set(&imports, &k, &Reflect::get(&base_imports, &k).unwrap_or(JsValue::UNDEFINED));
+        }
+        let env = Object::assign(&Object::new(), &get(&base_imports, "env").unchecked_into());
+        let global = |v: u32, mutable: bool| -> Result<JsValue, String> {
+            let desc = Object::new();
+            let _ = Reflect::set(&desc, &"value".into(), &"i32".into());
+            let _ = Reflect::set(&desc, &"mutable".into(), &mutable.into());
+            WebAssembly::Global::new(&desc, &JsValue::from(v as i32)).map(Into::into).map_err(|e| format!("{e:?}"))
+        };
+        let _ = Reflect::set(&env, &"__memory_base".into(), &global(memory_base, false)?);
+        let _ = Reflect::set(&env, &"__table_base".into(), &global(0, false)?);
+        let _ = Reflect::set(&env, &"__stack_pointer".into(), &global(stack_top, true)?);
+        let _ = Reflect::set(&imports, &"env".into(), &env);
+        let module = WebAssembly::Module::new(&Uint8Array::from(wasm)).map_err(|e| format!("{e:?}"))?;
+        let inst = WebAssembly::Instance::new(&module, &imports).map_err(|e| format!("{e:?}"))?;
+        let exports: JsValue = inst.exports().into();
+        if let Some(f) = get(&exports, "__wasm_apply_data_relocs").dyn_ref::<Function>() {
+            f.call0(&JsValue::NULL).map_err(|e| format!("data relocations: {e:?}"))?;
+        }
         let names = Object::keys(exports.unchecked_ref());
         let name = names.iter().filter_map(|n| n.as_string()).find(|n| n.starts_with("x86_")).ok_or("no x86_ export")?;
         let f = get(&exports, &name);

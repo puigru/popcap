@@ -25,6 +25,10 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
   const counters = { cached: 0, compiled: 0 };
   const toolchain = rt.tier2_toolchain();
   const queued = [];
+  // The LLVM worker starts only when a module is missing from the cache, and
+  // not before the game has run for a while (compiling the toolchain competes
+  // with game startup).
+  let workerAllowed = false;
   const startWorker = () => {
     worker = new Worker(new URL('./tier2-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
@@ -33,32 +37,34 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
       if (!data.ok) onLog?.('tier 2: ' + job.addr.toString(16) + ' failed: ' + data.error);
       else {
         counters.compiled++;
-        if (!data.linkedOnly) putTier2(job.key, data.obj).catch(() => {});
+        putTier2(job.key, data.wasm.slice()).catch(() => {});
       }
       rt.rt_tier2_done(job.addr, data.ok ? data.wasm : new Uint8Array(0), data.ms);
     };
     worker.onerror = (e) => onLog?.('tier 2 worker error: ' + e.message);
-    for (const q of queued.splice(0)) requestTier2(...q);
   };
-  if (tier2) setTimeout(startWorker, TIER2_START_DELAY_MS);
-  // modules compiled in earlier sessions (IndexedDB), else the LLVM worker
-  const requestTier2 = async (id, addr, ll, ldExtra) => {
-    if (!worker) {
-      queued.push([id, addr, ll, ldExtra]);
-      return;
+  const compileQueued = () => {
+    if (!queued.length) return;
+    if (!worker) startWorker();
+    for (const { id, addr, ll, key } of queued.splice(0)) {
+      jobs.set(id, { addr, key });
+      worker.postMessage({ id, addr, ll, args: { clang: toolchain.clang, ld: toolchain.ld } });
     }
-    // the cache holds clang's object for this IR; linking places it at the
-    // module's private data/stack region, which differs between sessions
+  };
+  if (tier2) setTimeout(() => { workerAllowed = true; compileQueued(); }, TIER2_START_DELAY_MS);
+  // modules compiled in earlier sessions (IndexedDB; position independent, so
+  // installed as they are), else the LLVM worker
+  const requestTier2 = async (id, addr, ll) => {
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ll)));
-    const key = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+    const key = 'pic-' + Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
     const hit = await getTier2(key).catch(() => undefined);
-    jobs.set(id, { addr, key });
     if (hit instanceof Uint8Array && hit.length > 8) {
       counters.cached++;
-      worker.postMessage({ id, addr, obj: hit, args: { clang: toolchain.clang, ld: [...toolchain.ld, ...ldExtra] } });
+      rt.rt_tier2_done(addr, hit, 0);
       return;
     }
-    worker.postMessage({ id, addr, ll, args: { clang: toolchain.clang, ld: [...toolchain.ld, ...ldExtra] } });
+    queued.push({ id, addr, ll, key });
+    if (workerAllowed) compileQueued();
   };
   rt.rt_init(
     { wait: new WebAssembly.Suspending(rt.rt_wait), yield_: new WebAssembly.Suspending(rt.rt_yield) },
@@ -68,9 +74,9 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
       gpu: gpu ? gpu.callbacks(() => wasm.memory.buffer, onGpuFrame, { stats: gpuStats }) : undefined,
       persist: onPersist,
       exit: onExit,
-      tier2: (addr, idx, ll, ldExtra) => {
+      tier2: (addr, idx, ll) => {
         if (!tier2) return false;
-        requestTier2(++seq, addr, ll, ldExtra);
+        requestTier2(++seq, addr, ll);
         return true;
       },
     },

@@ -7,7 +7,7 @@ use iced_x86::code_asm::*;
 use iced_x86::{Decoder, DecoderOptions, RflagsBits};
 use unicorn_engine::unicorn_const::{Arch, Mode, Prot};
 use unicorn_engine::{RegisterX86, Unicorn};
-use wasmtime::{Config, Engine, Func, Linker, Memory, MemoryType, Module, Ref, RefType, Store, Table, TableType, Val};
+use wasmtime::{Config, Engine, Func, Global, GlobalType, Linker, Memory, MemoryType, Module, Mutability, Ref, RefType, Store, Table, TableType, Val, ValType};
 use x86jit::{abi, CodeSource, Options};
 
 const CODE: u32 = 0x10000;
@@ -902,7 +902,18 @@ impl Jit {
         linker.define(&store, "rt", "table", table)?;
         linker.define(&store, "env", "memory", memory)?;
         linker.define(&store, "env", "__indirect_function_table", table)?;
+        // tier-2 modules are position independent: data at 0x8000, stack below 0xF000
+        // (between the CPU block and the guest memory)
+        let base = Global::new(&mut store, GlobalType::new(ValType::I32, Mutability::Const), Val::I32(0x8000))?;
+        let tbase = Global::new(&mut store, GlobalType::new(ValType::I32, Mutability::Const), Val::I32(0))?;
+        let stack_ptr = Global::new(&mut store, GlobalType::new(ValType::I32, Mutability::Var), Val::I32(0xF000))?;
+        linker.define(&store, "env", "__memory_base", base)?;
+        linker.define(&store, "env", "__table_base", tbase)?;
+        linker.define(&store, "env", "__stack_pointer", stack_ptr)?;
         let inst = linker.instantiate(&mut store, module)?;
+        if let Some(relocs) = inst.get_func(&mut store, "__wasm_apply_data_relocs") {
+            relocs.call(&mut store, &[], &mut [])?;
+        }
         let f = inst.get_func(&mut store, name).ok_or_else(|| anyhow::anyhow!("no export {name}"))?;
         table.set(&mut store, 1, Ref::Func(Some(f)))?;
         // index 2: "stop" function returning a marker (exits from the snippet)
