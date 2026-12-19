@@ -26,7 +26,7 @@ pub fn call_a(e: &mut Emu, a: &Args, dll: &str, a_name: &str, strings: &[usize])
         e.stop(format!("{dll}!{a_name} is asynchronous; no W adapter"));
         return Ret::V(0);
     };
-    let mut args = Args { esp: a.esp, v: a.v.clone() };
+    let mut args = Args { esp: a.esp, v: a.v };
     let mut temps = Vec::new();
     for &i in strings {
         let p = a.get(i);
@@ -105,7 +105,7 @@ pub fn register(r: &mut Registry) {
     // dmSpecVersion..dmCollate move by 32 bytes and dmLogPixels.. by 64
     r.sync(U, "EnumDisplaySettingsW", 3, |e, a| {
         let tmp = e.alloc(220);
-        let args = Args { esp: a.esp, v: vec![0, a.get(1), tmp] };
+        let args = Args::new(a.esp, &[0, a.get(1), tmp]);
         let Some(def) = lookup_api(U, "EnumDisplaySettingsA") else { return Ret::V(0) };
         let ApiFn::Sync(f) = def.func else { return Ret::V(0) };
         let r = f(e, &args);

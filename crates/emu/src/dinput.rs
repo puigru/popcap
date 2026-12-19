@@ -237,7 +237,7 @@ fn dinput_vtable(e: &mut Emu) -> u32 {
         ("FindDevice", 4, |_, _| Ret::V(DIERR_DEVICENOTREG)),
         ("CreateDeviceEx", 5, |e, a| {
             // (this, guid, iid, out, outer)
-            let args = Args { v: vec![a.get(0), a.get(1), a.get(3), a.get(4)], esp: a.esp };
+            let args = Args::new(a.esp, &[a.get(0), a.get(1), a.get(3), a.get(4)]);
             create_device(e, &args)
         }),
     ];

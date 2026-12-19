@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use x86jit::abi;
 
 use crate::api::{self, ApiDef, ApiFn, Ret};
+use crate::fasthash::FastMap;
 use crate::host::Host;
 use crate::mem::{Guest, Heap, Vm, GUEST_SIZE, THUNK_BASE};
 use crate::pe::Module;
@@ -44,7 +45,7 @@ pub struct Emu {
     pub host: Box<dyn Host>,
     pub vfs: Vfs,
     /// guest code address -> function table index
-    pub code: HashMap<u32, u32>,
+    pub code: FastMap<u32, u32>,
     /// direct-mapped (addr, index) cache probed inline by generated code
     lookup_cache: Box<[u32]>,
     /// per-function hot counters for tiering up (see x86jit::Options::tier_counter)
@@ -62,7 +63,7 @@ pub struct Emu {
     pending_thunks: Vec<u32>,
     pub modules: Vec<Module>,
     pub threads: BTreeMap<u32, Thread>,
-    pub cpu_to_tid: HashMap<u32, u32>,
+    pub cpu_to_tid: FastMap<u32, u32>,
     pub new_threads: Vec<u32>,
     pub next_tid: u32,
     pub current: u32,
@@ -106,7 +107,7 @@ pub struct Emu {
     /// one byte per guest page: 1 if a translation covers code on it
     pub code_pages: Vec<u8>,
     /// translated code ranges per function entry
-    pub fn_ranges: HashMap<u32, Vec<(u32, u32)>>,
+    pub fn_ranges: FastMap<u32, Vec<(u32, u32)>>,
     misc_cursor: u32,
     /// bytes used in the native code page
     native_used: u32,
@@ -227,7 +228,7 @@ impl Emu {
             heap: Heap::default(),
             host,
             vfs,
-            code: HashMap::new(),
+            code: FastMap::default(),
             lookup_cache: vec![0u32; 2 * x86jit::wasm::LOOKUP_CACHE_ENTRIES as usize].into_boxed_slice(),
             tier_counters: vec![0u32; TIER_SLOTS].into_boxed_slice(),
             tier2_threshold: 0,
@@ -239,7 +240,7 @@ impl Emu {
             pending_thunks: Vec::new(),
             modules: Vec::new(),
             threads: BTreeMap::new(),
-            cpu_to_tid: HashMap::new(),
+            cpu_to_tid: FastMap::default(),
             new_threads: Vec::new(),
             next_tid: 0x100,
             current: 0,
@@ -275,7 +276,7 @@ impl Emu {
             trace_blocks: false,
             flag_return: HashSet::new(),
             code_pages: vec![0u8; (GUEST_SIZE / 0x1000) as usize],
-            fn_ranges: HashMap::new(),
+            fn_ranges: FastMap::default(),
             misc_cursor: MISC_BASE,
             native_used: 0,
         };
@@ -348,6 +349,18 @@ impl Emu {
             let tag = format!("native:{}!{}", key.0, name);
             return self.native_code(&tag, code);
         }
+        // hot APIs whose common case is guest code, with the host for the rest
+        // (a traced API keeps the host path so every call is logged)
+        if let Some(gen) = crate::native::fast_path(&key.0, name).filter(|_| !self.trace_api.contains(name)) {
+            let tag = format!("native:{}!{}", key.0, name);
+            if let Some(&p) = self.string_cache.get(&tag) {
+                return p;
+            }
+            let slow = self.host_thunk(&key.0, name);
+            let at = self.native_cursor();
+            let code = gen(at, slow);
+            return self.native_code(&tag, &code);
+        }
         // library routines that call back into guest code run as guest code too
         if let Some(gen) = crate::native::routine(&key.0, name) {
             let tag = format!("native:{}!{}", key.0, name);
@@ -396,6 +409,21 @@ impl Emu {
         self.g.write(p, code);
         self.string_cache.insert(tag, p);
         p
+    }
+
+    /// The host implementation of an API that imports resolve to a native fast
+    /// path (native::fast_path): the path jumps here for the uncommon case.
+    fn host_thunk(&mut self, dll: &str, name: &str) -> u32 {
+        let key = (dll.to_string(), format!("{name}@host"));
+        if let Some(&id) = self.thunk_by_name.get(&key) {
+            return Self::thunk_addr(id);
+        }
+        let def = api::lookup_api(dll, name);
+        let id = self.thunks.len() as u32;
+        self.thunks.push(Thunk { dll: dll.to_string(), name: name.to_string(), def, calls: 0 });
+        self.thunk_by_name.insert(key, id);
+        self.pending_thunks.push(id);
+        Self::thunk_addr(id)
     }
 
     /// A thunk for a runtime-provided function (COM methods, callbacks).

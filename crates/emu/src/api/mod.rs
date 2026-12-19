@@ -83,10 +83,18 @@ pub struct ApiDef {
 #[derive(Clone, Debug)]
 pub struct Args {
     pub esp: u32,
-    pub v: Vec<u32>,
+    /// the first 16 argument words (no API takes more; read without
+    /// allocating, millions of calls per minute)
+    pub v: [u32; 16],
 }
 
 impl Args {
+    /// Arguments given directly (adapters that call another API).
+    pub fn new(esp: u32, args: &[u32]) -> Args {
+        let mut v = [0u32; 16];
+        v[..args.len()].copy_from_slice(args);
+        Args { esp, v }
+    }
     pub fn get(&self, i: usize) -> u32 {
         self.v.get(i).copied().unwrap_or(0)
     }
@@ -317,7 +325,12 @@ fn noop_waker() -> Waker {
 // dispatcher
 
 fn read_args(e: &Emu, esp: u32, n: u32) -> Args {
-    Args { esp, v: (0..n.max(16)).map(|i| e.g.u32(esp + 4 + 4 * i)).collect() }
+    debug_assert!(n <= 16);
+    let mut v = [0u32; 16];
+    for (i, w) in v.iter_mut().enumerate() {
+        *w = e.g.u32(esp + 4 + 4 * i as u32);
+    }
+    Args { esp, v }
 }
 
 /// Complete an API call: set EAX/EDX, pop the return address (and stdcall
@@ -559,7 +572,7 @@ pub fn boxed<F: Future<Output = Ret> + 'static>(f: F) -> ApiFuture {
 
 /// Debug wrapper (see Emu::wrap_export): log, call the guest function, log the result.
 async fn wrapped_call(name: String, target: u32, a: Args) -> Ret {
-    let args: Vec<u32> = a.v.clone();
+    let args: Vec<u32> = a.v.to_vec();
     let ret = with(|e| e.g.u32(a.esp));
     with(|e| e.log(&format!("-> {name}({args:x?}) from {ret:#x}")));
     let r = call_guest(target, args).await;

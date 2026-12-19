@@ -2,7 +2,7 @@
 //! g lives at host offset base + g, which generated code folds into the
 //! constant offset of every load and store.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 pub const GUEST_SIZE: u32 = 0x4000_0000; // 1 GiB
 pub const PAGE: u32 = 0x1000;
@@ -197,7 +197,7 @@ impl Vm {
 /// blocks, best fit by size for large ones, all inside VM-reserved chunks.
 #[derive(Default)]
 pub struct Heap {
-    sizes: HashMap<u32, u32>,
+    sizes: crate::fasthash::FastMap<u32, u32>,
     small: Vec<Vec<u32>>,
     large: BTreeMap<u32, Vec<u32>>,
     bump: u32,

@@ -7,6 +7,7 @@
 pub mod api;
 pub mod d3d;
 pub mod dinput;
+pub mod fasthash;
 pub mod gfx;
 pub mod gpu;
 pub mod host;

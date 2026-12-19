@@ -17,6 +17,76 @@ pub fn routine(dll: &str, name: &str) -> Option<Generator> {
     }
 }
 
+/// A fast path assembled for its address that jumps to the host
+/// implementation ("slow", a thunk) when it cannot finish on its own.
+pub type FastPath = fn(u32, u32) -> Vec<u8>;
+
+/// APIs called hundreds of thousands of times per second whose common case
+/// only touches guest memory: as guest code they cost a few instructions
+/// instead of a host round trip. Guest threads switch only at budget checks
+/// (loop back edges and calls), so these straight-line paths are atomic.
+pub fn fast_path(dll: &str, name: &str) -> Option<FastPath> {
+    match (dll, name) {
+        ("KERNEL32.DLL", "EnterCriticalSection") => Some(enter_critical_section),
+        ("KERNEL32.DLL", "LeaveCriticalSection") => Some(leave_critical_section),
+        _ => None,
+    }
+}
+
+/// CRITICAL_SECTION: LockCount +4, RecursionCount +8, OwningThread +12; the
+/// thread id is TEB.ClientId.UniqueThread (fs:[0x24]). Free or owned by this
+/// thread: take it here; else the host blocks the thread until it is free.
+fn enter_critical_section(at: u32, slow: u32) -> Vec<u8> {
+    let mut a = CodeAssembler::new(32).unwrap();
+    let mut take = a.create_label();
+    let mut contended = a.create_label();
+    let r: Result<(), IcedError> = (|| {
+        a.mov(ecx, dword_ptr(esp + 4))?;
+        a.mov(eax, dword_ptr(0x24u32).fs())?;
+        a.mov(edx, dword_ptr(ecx + 12))?;
+        a.test(edx, edx)?;
+        a.jz(take)?;
+        a.cmp(edx, eax)?;
+        a.jne(contended)?;
+        a.set_label(&mut take)?;
+        a.mov(dword_ptr(ecx + 12), eax)?;
+        a.inc(dword_ptr(ecx + 8))?;
+        a.inc(dword_ptr(ecx + 4))?;
+        a.ret_1(4)?;
+        a.set_label(&mut contended)?;
+        a.jmp(slow as u64)?;
+        Ok(())
+    })();
+    r.expect("EnterCriticalSection assembles");
+    a.assemble(at as u64).expect("EnterCriticalSection assembles")
+}
+
+/// The host's LeaveCriticalSection as guest code (the recursion count does
+/// not go below zero; at zero the section has no owner).
+fn leave_critical_section(at: u32, _slow: u32) -> Vec<u8> {
+    let mut a = CodeAssembler::new(32).unwrap();
+    let mut free = a.create_label();
+    let mut done = a.create_label();
+    let r: Result<(), IcedError> = (|| {
+        a.mov(ecx, dword_ptr(esp + 4))?;
+        a.dec(dword_ptr(ecx + 4))?;
+        a.mov(eax, dword_ptr(ecx + 8))?;
+        a.test(eax, eax)?;
+        a.jz(free)?;
+        a.dec(eax)?;
+        a.mov(dword_ptr(ecx + 8), eax)?;
+        a.jnz(done)?;
+        a.set_label(&mut free)?;
+        a.mov(dword_ptr(ecx + 12), 0u32)?;
+        a.set_label(&mut done)?;
+        a.xor(eax, eax)?;
+        a.ret_1(4)?;
+        Ok(())
+    })();
+    r.expect("LeaveCriticalSection assembles");
+    a.assemble(at as u64).expect("LeaveCriticalSection assembles")
+}
+
 /// void qsort(void *base, size_t num, size_t width, int (*cmp)(const void *, const void *))
 /// as a Shell sort (gaps num/2, num/4, ..., 1) swapping elements bytewise.
 fn qsort(at: u32) -> Vec<u8> {
