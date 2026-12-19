@@ -26,6 +26,8 @@ extern "C" {
     fn date_now() -> f64;
     #[wasm_bindgen(js_name = setTimeout)]
     fn set_timeout(f: &Function, ms: f64) -> JsValue;
+    #[wasm_bindgen(js_name = clearTimeout)]
+    fn clear_timeout(id: &JsValue);
 }
 
 struct Glue {
@@ -36,6 +38,14 @@ struct Glue {
     resolvers: HashMap<u32, Function>,
     running: Option<u32>,
     tick_pending: bool,
+    /// the pending tick is a timer (id, due time): a sooner wake-up replaces it
+    pending_timer: Option<(JsValue, f64)>,
+    /// the timer callback (one closure for every setTimeout: cancelled timers leak nothing)
+    timer_tick: JsValue,
+    /// how ticks ended: resumed a thread, picked one without a resolver, armed a timer, idle
+    tick_stats: [u64; 4],
+    /// slice length (ms) while other threads are ready to run
+    shared_quantum: f64,
     slice_start: f64,
     callbacks: Object,
     finished: bool,
@@ -244,10 +254,21 @@ pub fn rt_wait(cpu: u32) -> Promise {
 /// Wrapped in WebAssembly.Suspending: the instruction budget ran out.
 #[wasm_bindgen]
 pub fn rt_yield(cpu: u32) -> JsValue {
-    unsafe { *((cpu + x86jit::abi::CPU_BUDGET) as usize as *mut i32) = 200_000 };
     let now = perf_now();
-    let start = glue(|g| g.slice_start);
-    if now - start < 12.0 {
+    let (start, shared_quantum) = glue(|g| (g.slice_start, g.shared_quantum));
+    // Alone, a thread runs 12 ms slices. When other threads are ready too
+    // (on the native machine they would run on other cores), slices shrink so
+    // no thread sees long gaps: a game loop that yields with Sleep(0) while a
+    // loading thread works must not lose 12 ms each time (it would fall behind
+    // and stop drawing).
+    let contended = with(|e| {
+        let me = e.cpu_to_tid.get(&cpu).copied().unwrap_or(0);
+        let gen = e.signal_gen;
+        e.threads.iter().any(|(&tid, t)| tid != me && t.wait != Wait::Frame && thread_ready(t, now, gen))
+    });
+    let (quantum, budget) = if contended { (shared_quantum, 20_000) } else { (12.0, 200_000) };
+    unsafe { *((cpu + x86jit::abi::CPU_BUDGET) as usize as *mut i32) = budget };
+    if now - start < quantum {
         return JsValue::UNDEFINED; // keep running without suspending
     }
     with(|e| {
@@ -259,11 +280,28 @@ pub fn rt_yield(cpu: u32) -> JsValue {
 }
 
 fn schedule(delay: f64) {
-    let pending = glue(|g| std::mem::replace(&mut g.tick_pending, true));
-    if pending {
+    let now = perf_now();
+    let due = now + delay.max(0.0);
+    // a tick is already on its way: keep it unless it is a timer for later
+    // (all threads waiting for a deadline) and this wake-up is sooner (a
+    // display frame, input, a yield), which must not wait for that deadline
+    let proceed = glue(|g| {
+        if !std::mem::replace(&mut g.tick_pending, true) {
+            return true;
+        }
+        match &g.pending_timer {
+            Some((id, pdue)) if due + 0.5 < *pdue => {
+                clear_timeout(id);
+                g.pending_timer = None;
+                true
+            }
+            _ => false,
+        }
+    });
+    if !proceed {
         return;
     }
-    if delay <= 0.0 && perf_now() - glue(|g| g.last_macrotask) < 50.0 {
+    if delay <= 0.0 && now - glue(|g| g.last_macrotask) < 50.0 {
         // Thread switches are frequent (Sleep(0), short waits, slice ends):
         // setTimeout(0) would add >= 1 ms (4 ms in browsers) of idle each time.
         // Rendering, input and the audio timer run between message tasks;
@@ -277,11 +315,17 @@ fn schedule(delay: f64) {
             }
         }
     }
-    let f = Closure::once_into_js(|| {
-        glue(|g| g.last_macrotask = perf_now());
-        tick()
+    let f = glue(|g| g.timer_tick.clone());
+    let id = set_timeout(f.unchecked_ref(), delay.max(0.0));
+    glue(|g| g.pending_timer = Some((id, due)));
+}
+
+fn timer_tick() {
+    glue(|g| {
+        g.last_macrotask = perf_now();
+        g.pending_timer = None;
     });
-    set_timeout(f.unchecked_ref(), delay.max(0.0));
+    tick()
 }
 
 fn thread_ready(t: &emu::thread::Thread, now: f64, gen: u64) -> bool {
@@ -343,17 +387,22 @@ fn tick() {
             let resolve = glue(|g| g.resolvers.remove(&tid));
             if let Some(r) = resolve {
                 glue(|g| {
+                    g.tick_stats[0] += 1;
                     g.running = Some(tid);
                     g.slice_start = perf_now();
                 });
                 with(|e| e.current = tid);
                 let _ = r.call0(&JsValue::NULL);
             } else {
+                glue(|g| g.tick_stats[1] += 1);
                 schedule(1.0);
             }
         }
-        None if earliest.is_finite() => schedule((earliest - now).max(0.0)),
-        None => {} // everything waits for messages: input wakes us up
+        None if earliest.is_finite() => {
+            glue(|g| g.tick_stats[2] += 1);
+            schedule((earliest - now).max(0.0))
+        }
+        None => glue(|g| g.tick_stats[3] += 1), // everything waits for messages: input wakes us up
     }
 }
 
@@ -447,6 +496,10 @@ pub fn rt_init(suspenders: JsValue, callbacks: JsValue) -> Result<(), JsValue> {
             resolvers: HashMap::new(),
             running: None,
             tick_pending: false,
+            pending_timer: None,
+            timer_tick: JsValue::UNDEFINED,
+            tick_stats: [0; 4],
+            shared_quantum: 3.0,
             slice_start: 0.0,
             callbacks: callbacks.unchecked_into(),
             finished: false,
@@ -454,6 +507,9 @@ pub fn rt_init(suspenders: JsValue, callbacks: JsValue) -> Result<(), JsValue> {
             last_macrotask: 0.0,
         })
     });
+    let t: Closure<dyn FnMut()> = Closure::new(timer_tick);
+    glue(|g| g.timer_tick = t.as_ref().clone());
+    t.forget();
     // the wake-up channel for schedule(0)
     if let Ok(ctor) = Reflect::get(&js_sys::global(), &"MessageChannel".into()).and_then(|c| c.dyn_into::<Function>()) {
         if let Ok(ch) = Reflect::construct(&ctor, &Array::new()) {
@@ -567,10 +623,10 @@ pub fn rt_stats() -> String {
 /// Debug: scheduler state (which thread runs, what every thread waits for).
 #[wasm_bindgen]
 pub fn rt_threads() -> String {
-    let (running, pending) = glue(|g| (g.running, g.tick_pending));
+    let (running, pending, ts) = glue(|g| (g.running, g.tick_pending, g.tick_stats));
     let now = perf_now();
     with(|e| {
-        let mut s = format!("running {running:x?}, tick pending {pending}, now {now:.0}, signal_gen {}\n", e.signal_gen);
+        let mut s = format!("running {running:x?}, tick pending {pending}, now {now:.0}, signal_gen {}, ticks {ts:?}\n", e.signal_gen);
         for (tid, t) in &e.threads {
             s.push_str(&format!("  thread {tid:#x}: wait {:?} gen {} suspend {} exited {:?} eip {:#x}\n", t.wait, t.wait_gen, t.suspend_count, t.exited, t.u32(x86jit::abi::CPU_EIP)));
         }
@@ -622,8 +678,12 @@ pub fn rt_frame() {
     schedule(0.0);
 }
 
-/// Guest memory view for the embedding (e.g. to copy frames).
-/// Enable tier 2: functions whose hot counter reaches "threshold" (entries +
+/// Slice length (ms) while several threads are ready (default 3; tuning knob).
+#[wasm_bindgen]
+pub fn rt_set_shared_quantum(ms: f64) {
+    glue(|g| g.shared_quantum = ms);
+}
+
 /// Audio: the output sample rate of the embedding's audio device (call before rt_start).
 #[wasm_bindgen]
 pub fn rt_audio_init(rate: u32) {
