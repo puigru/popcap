@@ -565,16 +565,18 @@ impl Emu {
         if let Some(key) = &cache_key {
             if let Some(c) = self.host.code_cache_get(key).as_deref().and_then(CachedCode::decode) {
                 if c.code_hash == self.hash_guest_ranges(&c.deps) {
-                    let idx = self.host.install_function(&c.wasm)?;
-                    self.code.insert(addr, idx);
-                    self.stats.wasm_bytes += c.wasm.len() as u64;
-                    self.stats.code_cache_hits += 1;
-                    self.note_ranges(addr, c.ranges, &c.flag_return, c.guest_insns);
-                    if self.tier2_threshold > 0 && opts.smc_bitmap.is_none() && self.tier2_eager.contains(&addr) {
-                        self.request_tier2(addr);
+                    // a damaged entry (say, a cache written to a full disk) is compiled again
+                    if let Ok(idx) = self.host.install_function(&c.wasm) {
+                        self.code.insert(addr, idx);
+                        self.stats.wasm_bytes += c.wasm.len() as u64;
+                        self.stats.code_cache_hits += 1;
+                        self.note_ranges(addr, c.ranges, &c.flag_return, c.guest_insns);
+                        if self.tier2_threshold > 0 && opts.smc_bitmap.is_none() && self.tier2_eager.contains(&addr) {
+                            self.request_tier2(addr);
+                        }
+                        self.stats.compile_ms += self.host.now_ms() - t0;
+                        return Ok(idx);
                     }
-                    self.stats.compile_ms += self.host.now_ms() - t0;
-                    return Ok(idx);
                 }
             }
         }
