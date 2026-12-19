@@ -714,7 +714,7 @@ pub fn register(r: &mut Registry) {
     r.sync(U, "EndPaint", 2, |_, _| Ret::V(1));
     r.sync(U, "GetDC", 1, |e, a| Ret::V(super::gdi32::window_dc(e, a.get(0))));
     r.sync(U, "ReleaseDC", 2, |_, _| Ret::V(1));
-    r.sync(U, "FillRect", 3, |_, _| Ret::V(1));
+    r.sync(U, "FillRect", 3, |e, a| super::gdi32::fill_rect_brush(e, a.get(0), a.get(1), a.get(2)));
     r.sync(U, "DrawTextA", 5, |_, _| Ret::V(16));
     r.sync(U, "DrawTextExA", 6, |_, _| Ret::V(16));
     r.sync(U, "GetSystemMetrics", 1, |_, a| {

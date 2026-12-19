@@ -480,7 +480,7 @@ fn surf_vtable(e: &mut Emu) -> u32 {
                 }
             }),
             ("GetDC", 2, |e, a| {
-                let dc = crate::api::gdi32::window_dc(e, 0);
+                let dc = crate::api::gdi32::surface_dc(e, a.get(0));
                 if let Some(s) = e.dd.surfaces.get_mut(&a.get(0)) {
                     s.dc = dc;
                 }

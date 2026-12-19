@@ -513,6 +513,7 @@ pub fn rt_input(kind: u32, a: i32, b: i32, c: i32) {
 #[wasm_bindgen]
 pub fn rt_frame() {
     with(|e| {
+        emu::api::gdi32::frame(e);
         for t in e.threads.values_mut() {
             if t.wait == Wait::Frame {
                 t.wait = Wait::None;
