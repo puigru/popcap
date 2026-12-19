@@ -65,6 +65,19 @@ pub struct DirectDraw {
     pub present_buf: Vec<u8>,
 }
 
+const DDERR_VERTICALBLANKINPROGRESS: u32 = 0x8876_0219;
+
+/// A 60 Hz beam derived from the clock: (scanline, in vertical blank).
+/// Games that time their drawing by polling the scanline need it to move.
+fn beam(e: &Emu) -> (u32, bool) {
+    let h = if e.dd.mode.1 > 0 { e.dd.mode.1 } else { 600 };
+    let total = h + h / 20 + 8;
+    let period = 1000.0 / 60.0;
+    let phase = (e.host.now_ms() % period) / period;
+    let line = (phase * total as f64) as u32;
+    (line.min(total - 1), line >= h)
+}
+
 // ------------------------------------------------------------------ COM ---
 
 pub(crate) type Method = (&'static str, u32, fn(&mut Emu, &Args) -> Ret);
@@ -159,11 +172,13 @@ fn dd7_vtable_base(e: &mut Emu) -> u32 {
                 Ret::V(DD_OK)
             }),
             ("GetScanLine", 2, |e, a| {
-                e.g.w32(a.get(1), 0);
-                Ret::V(DD_OK)
+                let (line, blank) = beam(e);
+                e.g.w32(a.get(1), line);
+                Ret::V(if blank { DDERR_VERTICALBLANKINPROGRESS } else { DD_OK })
             }),
             ("GetVerticalBlankStatus", 2, |e, a| {
-                e.g.w32(a.get(1), 1);
+                let (_, blank) = beam(e);
+                e.g.w32(a.get(1), blank as u32);
                 Ret::V(DD_OK)
             }),
             ("Initialize", 2, ok),
