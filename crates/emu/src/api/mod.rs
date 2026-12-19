@@ -12,6 +12,7 @@ pub mod misc;
 pub mod msacm;
 pub mod printf;
 pub mod stdio;
+pub mod urlmon;
 pub mod user32;
 pub mod version;
 pub mod wide;
@@ -144,6 +145,7 @@ fn registry() -> &'static Registry {
         winmm::register(&mut r);
         misc::register(&mut r);
         msacm::register(&mut r);
+        urlmon::register(&mut r);
         crt::register(&mut r);
         stdio::register(&mut r);
         compat::register(&mut r);
