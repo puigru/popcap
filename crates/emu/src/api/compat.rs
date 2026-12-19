@@ -360,9 +360,10 @@ pub fn register(r: &mut Registry) {
         Ret::V(0)
     });
     r.sync(K, "GlobalMemoryStatus", 1, |e, a| {
-        // MEMORYSTATUS: a 512 MB machine with plenty free
+        // MEMORYSTATUS: a 1 GB machine with plenty free (Zuma's Revenge
+        // recommends its hi-res art from 768 MB)
         let p = a.get(0);
-        let vals = [32u32, 25, 512 << 20, 384 << 20, 1024 << 20, 896 << 20, 0x7FFE_0000, 0x7000_0000];
+        let vals = [32u32, 25, 1024 << 20, 768 << 20, 2048 << 20, 1792 << 20, 0x7FFE_0000, 0x7000_0000];
         for (i, v) in vals.iter().enumerate() {
             e.g.w32(p + 4 * i as u32, *v);
         }
@@ -405,7 +406,7 @@ pub fn register(r: &mut Registry) {
     r.sync(K, "GlobalMemoryStatusEx", 1, |e, a| {
         let p = a.get(0);
         e.g.w32(p + 4, 25);
-        let q = [512u64 << 20, 384 << 20, 1024 << 20, 896 << 20, 0x7FFE_0000, 0x7000_0000, 0];
+        let q = [1024u64 << 20, 768 << 20, 2048 << 20, 1792 << 20, 0x7FFE_0000, 0x7000_0000, 0];
         for (i, v) in q.iter().enumerate() {
             e.g.w64(p + 8 + 8 * i as u32, *v);
         }
