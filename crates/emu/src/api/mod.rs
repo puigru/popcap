@@ -557,7 +557,7 @@ pub fn backtrace(e: &Emu, mut ebp: u32, esp: u32) -> Vec<u32> {
     }
     out.push(0);
     for _ in 0..16 {
-        if ebp == 0 || ebp >= crate::mem::GUEST_SIZE - 8 {
+        if ebp == 0 || ebp >= e.g.size - 8 {
             break;
         }
         out.push(e.g.u32(ebp + 4));

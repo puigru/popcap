@@ -7,6 +7,10 @@ use std::collections::BTreeMap;
 /// Nearly 2 GiB, the user address space of a Windows process (hi-res modes need more
 /// than 1 GiB; a wasm32 allocation must stay below 2^31 bytes).
 pub const GUEST_SIZE: u32 = 0x7FFF_0000;
+/// Smaller guests to fall back to when the browser refuses to grow memory by
+/// 2 GiB (memory pressure, or the previous page's memory not yet freed): the
+/// thunk area must fit (THUNK_END).
+const FALLBACK_SIZES: [u32; 2] = [0x6000_0000, 0x4800_0000];
 pub const PAGE: u32 = 0x1000;
 pub const GRANULARITY: u32 = 0x1_0000;
 /// VirtualAlloc / heap arena (around the thunk area, which stays where the
@@ -23,8 +27,22 @@ pub struct Guest {
 }
 
 impl Guest {
+    /// The largest guest the host grants: GUEST_SIZE, else a smaller one.
+    pub fn allocate_largest() -> Guest {
+        for size in [GUEST_SIZE, FALLBACK_SIZES[0]] {
+            if let Some(g) = Guest::try_allocate(size) {
+                return g;
+            }
+        }
+        Guest::allocate(FALLBACK_SIZES[1])
+    }
+
     /// A zeroed, 64 KiB aligned region (on wasm never freed: a page runs one process).
     pub fn allocate(size: u32) -> Guest {
+        Guest::try_allocate(size).unwrap_or_else(|| panic!("cannot allocate {size:#x} bytes of guest memory"))
+    }
+
+    pub fn try_allocate(size: u32) -> Option<Guest> {
         // wasm: fresh pages straight from memory.grow are zero and untouched,
         // so only what the game uses becomes resident (the allocator would
         // zero-fill, committing all of it)
@@ -33,14 +51,12 @@ impl Guest {
             const WASM_PAGE: usize = 0x1_0000;
             let pages = (size as usize).div_ceil(WASM_PAGE);
             let old = core::arch::wasm32::memory_grow(0, pages);
-            assert!(old != usize::MAX, "cannot allocate {size:#x} bytes of guest memory");
-            return Guest { base: (old * WASM_PAGE) as *mut u8, size };
+            return (old != usize::MAX).then(|| Guest { base: (old * WASM_PAGE) as *mut u8, size });
         }
         #[allow(unreachable_code)]
         let layout = std::alloc::Layout::from_size_align(size as usize, 0x10000).unwrap();
         let base = unsafe { std::alloc::alloc_zeroed(layout) };
-        assert!(!base.is_null(), "cannot allocate {size:#x} bytes of guest memory");
-        Guest { base, size }
+        (!base.is_null()).then_some(Guest { base, size })
     }
     pub fn host_offset(&self) -> u32 {
         self.base as usize as u32
@@ -160,6 +176,8 @@ impl Guest {
 pub struct Vm {
     /// base -> (size, protect)
     pub regions: BTreeMap<u32, (u32, u32)>,
+    /// the guest's size (0: GUEST_SIZE)
+    pub limit: u32,
 }
 
 impl Vm {
@@ -182,7 +200,8 @@ impl Vm {
         let size = size.div_ceil(PAGE) * PAGE;
         if addr != 0 {
             let base = addr & !(PAGE - 1);
-            if self.overlaps(base, size) || base as u64 + size as u64 > GUEST_SIZE as u64 {
+            let end = if self.limit == 0 { GUEST_SIZE } else { self.limit };
+            if self.overlaps(base, size) || base as u64 + size as u64 > end as u64 {
                 return None;
             }
             self.regions.insert(base, (size, protect));
@@ -199,7 +218,8 @@ impl Vm {
             }
             cand = cand.max((b + s).div_ceil(GRANULARITY) * GRANULARITY);
         }
-        if cand as u64 + size as u64 > VM_HIGH as u64 {
+        let high = if self.limit == 0 { VM_HIGH } else { VM_HIGH.min(self.limit & !(GRANULARITY - 1)) };
+        if cand as u64 + size as u64 > high as u64 {
             return None;
         }
         self.regions.insert(cand, (size, protect));

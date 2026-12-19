@@ -188,7 +188,7 @@ pub fn helper(cpu: u32, id: i32, a: u32, b: u32) -> u32 {
         }),
         h::UNIMPLEMENTED => with(|e| {
             let mut bytes = [0u8; 8];
-            if a < crate::mem::GUEST_SIZE - 8 {
+            if a < e.g.size - 8 {
                 e.g.read(a, &mut bytes);
             }
             e.stop(format!("unimplemented instruction at {a:#010x}: {bytes:02x?}"));

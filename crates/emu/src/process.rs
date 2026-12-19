@@ -215,8 +215,8 @@ impl CachedCode {
 
 impl Emu {
     pub fn new(host: Box<dyn Host>, vfs: Vfs) -> Emu {
-        let g = Guest::allocate(GUEST_SIZE);
-        let mut vm = Vm::default();
+        let g = Guest::allocate_largest();
+        let mut vm = Vm { limit: g.size, ..Vm::default() };
         // the null page range (addr 0 in reserve() means "anywhere", so insert it directly)
         vm.regions.insert(0, (MISC_BASE, 0));
         vm.reserve(MISC_BASE, NATIVE_BASE - MISC_BASE, 4).unwrap();
@@ -282,6 +282,9 @@ impl Emu {
         };
         // int3 everywhere in the thunk area so stray execution is visible
         e.g.fill(THUNK_BASE, 0x10_0000, 0xCC);
+        if e.g.size < GUEST_SIZE {
+            e.log(&format!("guest memory: the browser granted {} MiB (of {} MiB)", e.g.size >> 20, GUEST_SIZE >> 20));
+        }
         e
     }
 
@@ -924,16 +927,17 @@ struct GuestCode<'a> {
 
 impl x86jit::CodeSource for GuestCode<'_> {
     fn read(&self, addr: u32, buf: &mut [u8]) -> usize {
-        if (THUNK_BASE..THUNK_END).contains(&addr) || addr as u64 + 1 > GUEST_SIZE as u64 {
+        let size = self.emu.g.size;
+        if (THUNK_BASE..THUNK_END).contains(&addr) || addr as u64 + 1 > size as u64 {
             return 0;
         }
-        let end = if addr < THUNK_BASE { THUNK_BASE } else { GUEST_SIZE };
+        let end = if addr < THUNK_BASE { THUNK_BASE } else { size };
         let n = buf.len().min((end - addr) as usize);
         self.emu.g.read(addr, &mut buf[..n]);
         n
     }
     fn is_code(&self, addr: u32) -> bool {
-        !(THUNK_BASE..THUNK_END).contains(&addr) && addr < GUEST_SIZE && self.emu.is_executable(addr)
+        !(THUNK_BASE..THUNK_END).contains(&addr) && addr < self.emu.g.size && self.emu.is_executable(addr)
     }
     fn region(&self, addr: u32) -> u32 {
         for m in &self.emu.modules {
