@@ -146,6 +146,8 @@ struct Emitter<'a> {
     extra: u32,
     cur: u32,
     locals: Vec<(u32, ValType)>,
+    /// blocks in index order
+    blocks: Vec<&'a Block>,
     /// structured control flow (reducible functions), else the dispatch loop
     structured: Option<Structure>,
     /// open wasm labels in structured mode, innermost last
@@ -389,6 +391,7 @@ impl<'a> Emitter<'a> {
             extra: 0,
             cur: 0,
             locals,
+            blocks: f.blocks.values().collect(),
             structured: None,
             ctx: Vec::new(),
         }
@@ -559,8 +562,7 @@ impl<'a> Emitter<'a> {
 
     /// The code of block k: its instructions and terminator.
     fn block_code(&mut self, k: usize) {
-        let f = self.f;
-        let b = f.blocks.values().nth(k).expect("block index");
+        let b = self.blocks[k];
         self.cur = k as u32;
         self.extra = 0;
         if self.opts.trace_blocks {

@@ -329,28 +329,27 @@ impl Inst {
         }
     }
 
-    pub fn uses(&self) -> Vec<V> {
+    /// Values read by the instruction (no allocation: compilation calls this a lot).
+    pub fn uses(&self) -> Uses {
         use Inst::*;
+        let u = Uses::of;
         match self {
-            I32(..) | I64(..) | F64(..) | GetReg(..) | GetFlag(..) => vec![],
-            SetReg(_, v) | SetFlag(_, v) | Un(_, _, v) | Cvt(_, _, v) | FUn(_, _, v) => vec![*v],
-            Bin(_, _, a, b) | Bin64(_, _, a, b) | FBin(_, _, a, b) | FCmp(_, _, a, b) => vec![*a, *b],
-            Select(_, _, c, a, b) => vec![*c, *a, *b],
-            Load(_, _, _, a, _) => vec![*a],
-            Store(_, _, a, _, v) => vec![*a, *v],
-            Helper(_, _, a, b) => vec![*a, *b],
-            Guard(c, ..) => vec![*c],
-            StrOp { .. } => vec![],
-            Smc { start, end, .. } => {
-                let mut v = vec![*start];
-                v.extend(end);
-                v
-            }
-            VConst(..) => vec![],
-            VBin(_, _, a, b) | VShuffle(_, _, a, b) => vec![*a, *b],
-            VUn(_, _, a) | VSplat(_, _, a) | VExtract(_, _, _, a) | VBitmask(_, a) => vec![*a],
-            VReplace(_, _, _, a, s) => vec![*a, *s],
-            VShift(_, _, _, a, c) => vec![*a, *c],
+            I32(..) | I64(..) | F64(..) | GetReg(..) | GetFlag(..) | StrOp { .. } | VConst(..) => u(&[]),
+            SetReg(_, v) | SetFlag(_, v) | Un(_, _, v) | Cvt(_, _, v) | FUn(_, _, v) => u(&[*v]),
+            Bin(_, _, a, b) | Bin64(_, _, a, b) | FBin(_, _, a, b) | FCmp(_, _, a, b) => u(&[*a, *b]),
+            Select(_, _, c, a, b) => u(&[*c, *a, *b]),
+            Load(_, _, _, a, _) => u(&[*a]),
+            Store(_, _, a, _, v) => u(&[*a, *v]),
+            Helper(_, _, a, b) => u(&[*a, *b]),
+            Guard(c, ..) => u(&[*c]),
+            Smc { start, end, .. } => match end {
+                Some(e) => u(&[*start, *e]),
+                None => u(&[*start]),
+            },
+            VBin(_, _, a, b) | VShuffle(_, _, a, b) => u(&[*a, *b]),
+            VUn(_, _, a) | VSplat(_, _, a) | VExtract(_, _, _, a) | VBitmask(_, a) => u(&[*a]),
+            VReplace(_, _, _, a, s) => u(&[*a, *s]),
+            VShift(_, _, _, a, c) => u(&[*a, *c]),
         }
     }
 
@@ -531,5 +530,31 @@ impl Function {
 
     pub fn ir_insts(&self) -> usize {
         self.blocks.values().map(|b| b.insts.len()).sum()
+    }
+}
+
+/// Up to three operand values (see Inst::uses).
+#[derive(Clone, Copy)]
+pub struct Uses {
+    v: [V; 3],
+    n: u8,
+    i: u8,
+}
+
+impl Uses {
+    fn of(vals: &[V]) -> Uses {
+        let mut v = [V(0); 3];
+        v[..vals.len()].copy_from_slice(vals);
+        Uses { v, n: vals.len() as u8, i: 0 }
+    }
+}
+
+impl Iterator for Uses {
+    type Item = V;
+    fn next(&mut self) -> Option<V> {
+        (self.i < self.n).then(|| {
+            self.i += 1;
+            self.v[self.i as usize - 1]
+        })
     }
 }
