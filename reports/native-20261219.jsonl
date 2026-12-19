@@ -1,0 +1,41 @@
+{"game":"Amazing Adventures 2","exe":"AmazingAdventures2.exe","nativeFps":50.03,"fps":50,"busy":7,"ratio":1}
+{"game":"Amazing Adventures","exe":"AmazingAdventures.exe","nativeFps":49.97,"fps":50,"busy":5,"ratio":1}
+{"game":"Amazing Adventures 3","exe":"AmazingAdventures3.exe","nativeFps":50,"fps":50,"busy":6,"ratio":1}
+{"game":"Alchemy","exe":"Alchemy.exe","nativeFps":1,"fps":1,"busy":2,"ratio":1}
+{"game":"AstroPop","exe":"AstroPop.exe","nativeFps":1,"fps":1,"busy":3,"ratio":1}
+{"game":"Banana Bugs","exe":"BananaBugs.exe","nativeFps":90.85,"fps":92,"busy":98,"ratio":1.01}
+{"game":"Bejeweled 2","exe":"Bejeweled2.exe","nativeFps":100,"fps":100,"busy":20,"ratio":1}
+{"game":"Bejeweled 3","exe":"Bejeweled3.exe","nativeFps":100,"fps":100,"busy":69,"ratio":1}
+{"game":"Bejeweled Twist","exe":"BejeweledTwist.exe","nativeFps":99.93,"fps":100,"busy":48,"ratio":1}
+{"game":"Big Money","exe":"BigMoney.exe","nativeFps":12.5,"fps":13,"busy":5,"ratio":1.04}
+{"game":"Bonnie's Bookstore","exe":"BonniesBookstore.exe","nativeFps":76.62,"fps":33,"busy":5,"ratio":0.43}
+{"game":"Bookworm Deluxe","exe":"Bookworm.exe","nativeFps":12.5,"fps":13,"busy":5,"ratio":1.04}
+{"game":"Chuzzle Deluxe","exe":"Chuzzle.exe","nativeFps":0,"fps":102,"busy":98,"ratio":null}
+{"game":"Cosmic Bugs","exe":"CosmicBugs.exe","nativeFps":434.38,"fps":1049,"busy":98,"ratio":2.41}
+{"game":"Dynomite Deluxe","exe":"Dynomite.exe","nativeFps":1,"fps":1,"busy":2,"ratio":1}
+{"game":"Feeding Frenzy","exe":"FeedingFrenzy.exe","nativeFps":29.57,"fps":30,"busy":10,"ratio":1.01}
+{"game":"Hammer Heads","exe":"HammerHeads.exe","nativeFps":74.98,"fps":60,"busy":20,"ratio":0.8}
+{"game":"Heavy Weapon Deluxe","exe":"HeavyWeapon.exe","nativeFps":310.76,"fps":60,"busy":14,"ratio":0.19}
+{"game":"Hidden Identity - Chicago Blackout","exe":"HiddenIdentity.exe","nativeFps":100,"fps":100,"busy":40,"ratio":1}
+{"game":"Iggle Pop","exe":"IgglePop.exe","nativeFps":29.49,"fps":30,"busy":17,"ratio":1.02}
+{"game":"Mystery P.I. - The Curious Case of Counterfeit Cove","exe":"MysteryPINewEngland.exe","nativeFps":50,"fps":50,"busy":6,"ratio":1}
+{"game":"Mystery P.I. - The London Caper","exe":"MysteryPILondon.exe","nativeFps":50,"fps":50,"busy":6,"ratio":1}
+{"game":"Mystery P.I. - Lost in Los Angeles","exe":"MysteryPILosAngeles.exe","nativeFps":50,"fps":50,"busy":6,"ratio":1}
+{"game":"Mystery PI - The New York Fortune","exe":"MysteryPINewYork.exe","nativeFps":50,"fps":50,"busy":4,"ratio":1}
+{"game":"Mystery P.I. - Stolen in San Francisco","exe":"MysteryPISanFrancisco.exe","nativeFps":49.97,"fps":50,"busy":5,"ratio":1}
+{"game":"Mystery PI","exe":"MysteryPI.exe","nativeFps":49.97,"fps":50,"busy":6,"ratio":1}
+{"game":"Mystery PI - The Vegas Heist","exe":"MysteryPIVegas.exe","nativeFps":50,"fps":50,"busy":5,"ratio":1}
+{"game":"Mystery Solitaire Secret Island","exe":"MysterySolitaire.exe","nativeFps":50,"fps":50,"busy":6,"ratio":1}
+{"game":"Peggle Nights","exe":"PeggleNights.exe","nativeFps":100,"fps":100,"busy":20,"ratio":1}
+{"game":"Peggle Deluxe","exe":"Peggle.exe","nativeFps":1,"fps":1,"busy":4,"ratio":1}
+{"game":"PizzaFrenzy","exe":"PizzaFrenzy.exe","nativeFps":29.59,"fps":30,"busy":19,"ratio":1.01}
+{"game":"Plants vs. Zombies","exe":"PlantsVsZombies.exe","nativeFps":100,"fps":100,"busy":23,"ratio":1}
+{"game":"Rocket Mania","exe":"RocketMania.exe","nativeFps":1.33,"fps":1,"busy":2,"ratio":0.75}
+{"game":"Talismania","exe":"Talismania.exe","nativeFps":89.94,"fps":52,"busy":96,"ratio":0.58}
+{"game":"Typer Shark","exe":"TyperShark.exe","nativeFps":2.44,"fps":3,"busy":2,"ratio":1.23}
+{"game":"Vacation Quest - Australia","exe":"VacationQuestAustralia.exe","nativeFps":50,"fps":50,"busy":4,"ratio":1}
+{"game":"Venice","exe":"Venice.exe","nativeFps":247.84,"fps":247,"busy":80,"ratio":1}
+{"game":"Water Bugs","exe":"WaterBugs.exe","nativeFps":474.03,"fps":941,"busy":98,"ratio":1.99}
+{"game":"The Wizard's Pen","exe":"WizardsPen.exe","nativeFps":100,"fps":100,"busy":40,"ratio":1}
+{"game":"Zuma Deluxe","exe":"Zuma.exe","nativeFps":1,"fps":1,"busy":2,"ratio":1}
+{"game":"Zuma's Revenge","exe":"ZumasRevenge.exe","nativeFps":100,"fps":100,"busy":33,"ratio":1}
