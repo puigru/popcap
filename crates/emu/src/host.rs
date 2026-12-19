@@ -18,8 +18,17 @@ pub trait Host {
     /// Tier 2: compile LLVM IR for the function at table index "idx" in the
     /// background (or find the module in a cache); the embedding later calls
     /// Emu::install_tier2. Returns false when no compiler is available.
-    fn tier2_compile(&mut self, _addr: u32, _idx: u32, _llvm_ir: &str) -> bool {
+    fn tier2_compile(&mut self, _addr: u32, _idx: u32, _key: &str, _llvm_ir: &str) -> bool {
         false
+    }
+    /// A tier-2 module compiled in an earlier session, by cache key (see
+    /// x86jit::llvm::module_key), if the host has it at hand right now.
+    fn tier2_lookup(&mut self, _key: &str) -> Option<Vec<u8>> {
+        None
+    }
+    /// Instantiate a tier-2 module like replace_function, but into a new table slot.
+    fn install_tier2_function(&mut self, _wasm: &[u8], _memory_base: u32, _stack_top: u32) -> Result<u32, String> {
+        Err("tier 2 not supported by this host".into())
     }
     /// Instantiate a tier-2 module (wasm-ld PIE output, see x86jit::llvm::wasm_ld_args)
     /// with its data at "memory_base" and its stack below "stack_top", then put

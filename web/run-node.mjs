@@ -65,14 +65,15 @@ rt.rt_init(suspenders, {
   },
   persist: (p, data) => { fs.writeFileSync(path.join(outDir, 'saved-' + p.replace(/[\\/:]/g, '_')), data); },
   exit: (why) => { console.log('EXIT:', why.split(String.fromCharCode(10))[0]); finish(); },
-  tier2: (addr, idx, ll) => {
+  // tier 2: linked, position-independent modules cached by the runtime's key of their IR
+  tier2: (addr, idx, key, ll) => {
     if (!tier2) return false;
+    hot.add(addr);
     const id = ++seq;
-    // cache: linked, position-independent modules by the hash of their IR
-    const key = 'pic-' + crypto.createHash('sha256').update(ll).digest('hex');
-    if (cacheDir && fs.existsSync(path.join(cacheDir, key + '.wasm'))) {
+    const file = cacheDir && path.join(cacheDir, key + '.wasm');
+    if (file && fs.existsSync(file)) {
       cacheHits++;
-      const wasm = new Uint8Array(fs.readFileSync(path.join(cacheDir, key + '.wasm')));
+      const wasm = new Uint8Array(fs.readFileSync(file));
       setImmediate(() => rt.rt_tier2_done(addr, wasm, 0));
       return true;
     }
@@ -81,9 +82,22 @@ rt.rt_init(suspenders, {
     getWorker().postMessage({ id, addr, ll, args: { clang: toolchain.clang, ld: toolchain.ld } });
     return true;
   },
+  // a cached module for a function that ran in tier 2 before, needed now
+  tier2Lookup: (key) => {
+    const file = cacheDir && path.join(cacheDir, key + '.wasm');
+    if (!file || !fs.existsSync(file)) return null;
+    cacheHits++;
+    return new Uint8Array(fs.readFileSync(file));
+  },
 });
 rt.rt_new_process(path.basename(dir));
-if (tier2 > 0) rt.rt_enable_tier2(tier2);
+// functions that reached tier 2 in earlier sessions of this game (kept with
+// the cache): their cached modules install as soon as tier 1 compiles them
+const exeHash = crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, exe))).digest('hex').slice(0, 16);
+const hotFile = cacheDir && path.join(cacheDir, 'hot-' + exeHash + '.json');
+const hot = new Set(hotFile && fs.existsSync(hotFile) && !opt.cold ? JSON.parse(fs.readFileSync(hotFile)) : []);
+const hotBefore = hot.size;
+if (tier2 > 0) rt.rt_enable_tier2(tier2, Uint32Array.from(hot));
 // audio: pull 20 ms of mixed output every 20 ms (like the browser's audio
 // clock); --wav=FILE keeps it for inspection
 const AUDIO_RATE = 44100;
@@ -190,6 +204,7 @@ function finish() {
   if (opt.frames && lastPresent && lastDumped !== lastPresent.n) dumpFrame(lastPresent);
   if (opt.wav) writeWav(opt.wav);
   if (tier2) console.log('tier 2 cache hits:', cacheHits);
+  if (hotFile && hot.size !== hotBefore) fs.writeFileSync(hotFile, JSON.stringify([...hot]));
   console.log(rt.rt_stats());
   if ((opt.trace ?? '').includes('threads')) console.log(rt.rt_threads());
   if (opt.sample) for (const [k, v] of [...samples].sort((a, b) => b[1] - a[1]).slice(0, 12)) console.log(String(v).padStart(5), k);

@@ -23,6 +23,12 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
   let worker = null;
   let seq = 0;
   const counters = { cached: 0, compiled: 0 };
+  // functions that reached tier 2 in earlier sessions (address -> module key)
+  // and their cached modules, preloaded so they install synchronously
+  const hotKey = 'hot2:' + gameDir + ':' + gameExe;
+  const hot = new Map();
+  const preloaded = new Map();
+  let hotBefore = 0;
   const toolchain = rt.tier2_toolchain();
   const queued = [];
   // The LLVM worker starts only when a module is missing from the cache, and
@@ -54,10 +60,8 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
   if (tier2) setTimeout(() => { workerAllowed = true; compileQueued(); }, TIER2_START_DELAY_MS);
   // modules compiled in earlier sessions (IndexedDB; position independent, so
   // installed as they are), else the LLVM worker
-  const requestTier2 = async (id, addr, ll) => {
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ll)));
-    const key = 'pic-' + Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
-    const hit = await getTier2(key).catch(() => undefined);
+  const requestTier2 = async (id, addr, key, ll) => {
+    const hit = preloaded.get(key) ?? await getTier2(key).catch(() => undefined);
     if (hit instanceof Uint8Array && hit.length > 8) {
       counters.cached++;
       rt.rt_tier2_done(addr, hit, 0);
@@ -74,10 +78,17 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
       gpu: gpu ? gpu.callbacks(() => wasm.memory.buffer, onGpuFrame, { stats: gpuStats }) : undefined,
       persist: onPersist,
       exit: onExit,
-      tier2: (addr, idx, ll) => {
+      tier2: (addr, idx, key, ll) => {
         if (!tier2) return false;
-        requestTier2(++seq, addr, ll);
+        hot.set(addr, key);
+        requestTier2(++seq, addr, key, ll);
         return true;
+      },
+      // modules of functions that ran in tier 2 before, loaded at startup
+      tier2Lookup: (key) => {
+        const m = preloaded.get(key);
+        if (m) counters.cached++;
+        return m ?? null;
       },
     },
   );
@@ -90,7 +101,19 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
   } catch (e) {
     onLog?.('audio unavailable: ' + (e.message ?? e));
   }
-  if (tier2) rt.rt_enable_tier2(TIER2_THRESHOLD);
+  // functions that reached tier 2 in earlier sessions: their cached modules
+  // install as soon as tier 1 compiles them (loading code runs optimized)
+  if (tier2) {
+    const saved = await getTier2(hotKey).catch(() => null);
+    for (const [addr, key] of Array.isArray(saved) ? saved : []) {
+      hot.set(addr, key);
+      const m = await getTier2(key).catch(() => undefined);
+      if (m instanceof Uint8Array && m.length > 8) preloaded.set(key, m);
+    }
+    hotBefore = hot.size;
+    rt.rt_enable_tier2(TIER2_THRESHOLD, Uint32Array.from(hot.keys()));
+    setInterval(() => { if (hot.size !== hotBefore) { hotBefore = hot.size; putTier2(hotKey, [...hot]).catch(() => {}); } }, 15000);
+  }
   for (const [path, data] of files) rt.rt_add_file(path, data);
   for (const [path, data] of saves) rt.rt_restore_file(path, data);
   rt.rt_start(gameExe, trace);

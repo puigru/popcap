@@ -77,41 +77,61 @@ impl WebHost {
     }
 }
 
+/// Instantiate a tier-2 module (wasm-ld PIE: see x86jit::llvm::wasm_ld_args)
+/// with its data at "memory_base" and its stack below "stack_top"; returns
+/// its exported function.
+fn instantiate_tier2(wasm: &[u8], memory_base: u32, stack_top: u32) -> Result<JsValue, String> {
+    let base_imports = glue(|g| g.imports.clone());
+    let imports = Object::new();
+    for k in Object::keys(&base_imports).iter() {
+        let _ = Reflect::set(&imports, &k, &Reflect::get(&base_imports, &k).unwrap_or(JsValue::UNDEFINED));
+    }
+    let env = Object::assign(&Object::new(), &get(&base_imports, "env").unchecked_into());
+    let global = |v: u32, mutable: bool| -> Result<JsValue, String> {
+        let desc = Object::new();
+        let _ = Reflect::set(&desc, &"value".into(), &"i32".into());
+        let _ = Reflect::set(&desc, &"mutable".into(), &mutable.into());
+        WebAssembly::Global::new(&desc, &JsValue::from(v as i32)).map(Into::into).map_err(|e| format!("{e:?}"))
+    };
+    let _ = Reflect::set(&env, &"__memory_base".into(), &global(memory_base, false)?);
+    let _ = Reflect::set(&env, &"__table_base".into(), &global(0, false)?);
+    let _ = Reflect::set(&env, &"__stack_pointer".into(), &global(stack_top, true)?);
+    let _ = Reflect::set(&imports, &"env".into(), &env);
+    let module = WebAssembly::Module::new(&Uint8Array::from(wasm)).map_err(|e| format!("{e:?}"))?;
+    let inst = WebAssembly::Instance::new(&module, &imports).map_err(|e| format!("{e:?}"))?;
+    let exports: JsValue = inst.exports().into();
+    if let Some(f) = get(&exports, "__wasm_apply_data_relocs").dyn_ref::<Function>() {
+        f.call0(&JsValue::NULL).map_err(|e| format!("data relocations: {e:?}"))?;
+    }
+    let names = Object::keys(exports.unchecked_ref());
+    let name = names.iter().filter_map(|n| n.as_string()).find(|n| n.starts_with("x86_")).ok_or("no x86_ export")?;
+    Ok(get(&exports, &name))
+}
+
+
 impl Host for WebHost {
-    fn tier2_compile(&mut self, addr: u32, idx: u32, llvm_ir: &str) -> bool {
+    fn tier2_compile(&mut self, addr: u32, idx: u32, key: &str, llvm_ir: &str) -> bool {
         let cb = glue(|g| get(&g.callbacks, "tier2"));
         match cb.dyn_ref::<Function>() {
-            Some(f) => f.call3(&JsValue::NULL, &addr.into(), &idx.into(), &JsValue::from_str(llvm_ir)).map(|r| r.is_truthy()).unwrap_or(false),
+            Some(f) => f
+                .apply(&JsValue::NULL, &Array::of4(&addr.into(), &idx.into(), &JsValue::from_str(key), &JsValue::from_str(llvm_ir)))
+                .map(|r| r.is_truthy())
+                .unwrap_or(false),
             None => false,
         }
     }
+    fn tier2_lookup(&mut self, key: &str) -> Option<Vec<u8>> {
+        let cb = glue(|g| get(&g.callbacks, "tier2Lookup"));
+        let f = cb.dyn_ref::<Function>()?;
+        let r = f.call1(&JsValue::NULL, &JsValue::from_str(key)).ok()?;
+        r.dyn_ref::<Uint8Array>().map(|a| a.to_vec())
+    }
+    fn install_tier2_function(&mut self, wasm: &[u8], memory_base: u32, stack_top: u32) -> Result<u32, String> {
+        let f = instantiate_tier2(wasm, memory_base, stack_top)?;
+        WebHost.add_to_table(&f)
+    }
     fn replace_function(&mut self, wasm: &[u8], idx: u32, memory_base: u32, stack_top: u32) -> Result<(), String> {
-        // the shared imports plus this module's position (PIE: see x86jit::llvm::wasm_ld_args)
-        let base_imports = glue(|g| g.imports.clone());
-        let imports = Object::new();
-        for k in Object::keys(&base_imports).iter() {
-            let _ = Reflect::set(&imports, &k, &Reflect::get(&base_imports, &k).unwrap_or(JsValue::UNDEFINED));
-        }
-        let env = Object::assign(&Object::new(), &get(&base_imports, "env").unchecked_into());
-        let global = |v: u32, mutable: bool| -> Result<JsValue, String> {
-            let desc = Object::new();
-            let _ = Reflect::set(&desc, &"value".into(), &"i32".into());
-            let _ = Reflect::set(&desc, &"mutable".into(), &mutable.into());
-            WebAssembly::Global::new(&desc, &JsValue::from(v as i32)).map(Into::into).map_err(|e| format!("{e:?}"))
-        };
-        let _ = Reflect::set(&env, &"__memory_base".into(), &global(memory_base, false)?);
-        let _ = Reflect::set(&env, &"__table_base".into(), &global(0, false)?);
-        let _ = Reflect::set(&env, &"__stack_pointer".into(), &global(stack_top, true)?);
-        let _ = Reflect::set(&imports, &"env".into(), &env);
-        let module = WebAssembly::Module::new(&Uint8Array::from(wasm)).map_err(|e| format!("{e:?}"))?;
-        let inst = WebAssembly::Instance::new(&module, &imports).map_err(|e| format!("{e:?}"))?;
-        let exports: JsValue = inst.exports().into();
-        if let Some(f) = get(&exports, "__wasm_apply_data_relocs").dyn_ref::<Function>() {
-            f.call0(&JsValue::NULL).map_err(|e| format!("data relocations: {e:?}"))?;
-        }
-        let names = Object::keys(exports.unchecked_ref());
-        let name = names.iter().filter_map(|n| n.as_string()).find(|n| n.starts_with("x86_")).ok_or("no x86_ export")?;
-        let f = get(&exports, &name);
+        let f = instantiate_tier2(wasm, memory_base, stack_top)?;
         glue(|g| g.table.set(idx, f.unchecked_ref()).map_err(|e| format!("table.set: {e:?}")))
     }
     fn install_function(&mut self, wasm: &[u8]) -> Result<u32, String> {
@@ -526,7 +546,7 @@ pub fn rt_stats() -> String {
             format!("\ncodes: {}", c.join(" "))
         };
         format!(
-            "functions compiled: {}, guest instructions: {}, wasm: {} KiB, compile time: {:.0} ms, API calls: {}, heap: {} KiB\ntier 2 (LLVM): {} requested, {} installed, {} failed, {:.0} ms compiling\ntop APIs: {}{}",
+            "functions compiled: {}, guest instructions: {}, wasm: {} KiB, compile time: {:.0} ms, API calls: {}, heap: {} KiB\ntier 2 (LLVM): {} requested, {} installed ({} cached at first compile), {} failed, {:.0} ms compiling\ntop APIs: {}{}",
             s.functions,
             s.guest_insns,
             s.wasm_bytes / 1024,
@@ -535,6 +555,7 @@ pub fn rt_stats() -> String {
             e.heap.bytes_in_use / 1024,
             s.tier2_requested,
             s.tier2_installed,
+            s.tier2_eager,
             s.tier2_failed,
             s.tier2_ms,
             top.join(", "),
@@ -621,8 +642,11 @@ pub fn rt_audio_render(frames: usize) -> Vec<f32> {
 /// Enable tier 2: functions whose hot counter reaches "threshold" (entries +
 /// loop iterations) are handed to the "tier2" callback as LLVM IR.
 #[wasm_bindgen]
-pub fn rt_enable_tier2(threshold: u32) {
-    with(|e| e.tier2_threshold = threshold);
+pub fn rt_enable_tier2(threshold: u32, eager: &[u32]) {
+    with(|e| {
+        e.tier2_threshold = threshold;
+        e.tier2_eager = eager.iter().copied().collect();
+    });
 }
 
 /// The embedding finished a tier-2 compile (wasm empty = failed).

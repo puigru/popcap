@@ -52,6 +52,9 @@ pub struct Emu {
     tier_next: usize,
     /// tier 2 enabled (the embedding has a compiler) when > 0: the trigger count
     pub tier2_threshold: u32,
+    /// functions that reached tier 2 in earlier sessions: their (cached)
+    /// tier-2 code is requested as soon as tier 1 has compiled them
+    pub tier2_eager: HashSet<u32>,
     /// entry -> table index of requested tier-2 compiles
     tier2_pending: HashMap<u32, u32>,
     tier2_done: HashSet<u32>,
@@ -123,6 +126,8 @@ pub struct Stats {
     /// tier 2 (LLVM): functions requested, installed, failed; compile time reported by the host
     pub tier2_requested: u64,
     pub tier2_installed: u64,
+    /// of those, cached modules installed at first compile (no tier 1)
+    pub tier2_eager: u64,
     pub tier2_failed: u64,
     pub tier2_ms: f64,
 }
@@ -155,6 +160,7 @@ impl Emu {
             tier_counters: vec![0u32; TIER_SLOTS].into_boxed_slice(),
             tier_next: 0,
             tier2_threshold: 0,
+            tier2_eager: HashSet::new(),
             tier2_pending: HashMap::new(),
             tier2_done: HashSet::new(),
             thunks: Vec::new(),
@@ -443,6 +449,17 @@ impl Emu {
             opts.tier_counter = Some(&self.tier_counters[self.tier_next] as *const u32 as usize as u32);
             self.tier_next += 1;
         }
+        // a function that ran in tier 2 in earlier sessions starts there when
+        // its module is cached (no tier-1 compile; long first calls run optimized)
+        if self.tier2_threshold > 0 && opts.smc_bitmap.is_none() && !opts.trace_blocks && self.tier2_eager.contains(&addr) {
+            if let Some((idx, f)) = self.install_cached_tier2(addr) {
+                self.code.insert(addr, idx);
+                self.tier2_done.insert(addr);
+                self.note_translation(addr, &f);
+                self.stats.compile_ms += self.host.now_ms() - t0;
+                return Ok(idx);
+            }
+        }
         let src = GuestCode { emu: self };
         let (wasm, f) = x86jit::compile_wasm(&src, addr, &opts)?;
         if self.trace_api.contains("codes") {
@@ -452,6 +469,17 @@ impl Emu {
         }
         let idx = self.host.install_function(&wasm)?;
         self.code.insert(addr, idx);
+        self.stats.wasm_bytes += wasm.len() as u64;
+        self.note_translation(addr, &f);
+        if self.tier2_threshold > 0 && opts.smc_bitmap.is_none() && self.tier2_eager.contains(&addr) {
+            self.request_tier2(addr);
+        }
+        self.stats.compile_ms += self.host.now_ms() - t0;
+        Ok(idx)
+    }
+
+    /// Code pages, ranges and flag-return bookkeeping of a new translation.
+    fn note_translation(&mut self, addr: u32, f: &x86jit::Function) {
         // guest code this translation depends on (its own blocks and inlined callees)
         let ranges: Vec<(u32, u32)> = f
             .blocks
@@ -479,9 +507,62 @@ impl Emu {
         }
         self.stats.functions += 1;
         self.stats.guest_insns += f.guest_insns() as u64;
-        self.stats.wasm_bytes += wasm.len() as u64;
-        self.stats.compile_ms += self.host.now_ms() - t0;
-        Ok(idx)
+    }
+
+    /// Translation options for a tier-2 compile of "addr".
+    fn tier2_options(&self, addr: u32) -> x86jit::Options {
+        x86jit::Options {
+            guest_base: self.g.host_offset(),
+            max_blocks: 6000,
+            trace_blocks: false,
+            flag_return: self.flag_return.contains(&addr),
+            smc_bitmap: None,
+            lookup_cache: Some(self.lookup_cache.as_ptr() as usize as u32),
+            no_opt: self.no_opt_for(addr),
+            tier_counter: None,
+            inline: !self.trace_api.contains("noinline"),
+        }
+    }
+
+    /// The LLVM module of "addr", its cache key and the translated function.
+    fn tier2_ir(&self, addr: u32) -> Option<(String, String, x86jit::Function)> {
+        let opts = self.tier2_options(addr);
+        let f = x86jit::translate(&GuestCode { emu: self }, addr, &opts).ok()?;
+        let name = format!("x86_{addr:08x}");
+        let ll = x86jit::llvm::emit_module(&[(name.as_str(), &f)], &opts);
+        Some((x86jit::llvm::module_key(&ll), ll, f))
+    }
+
+    /// A private linear-memory region for a tier-2 module's data and stack.
+    fn tier2_region() -> (u32, u32) {
+        let region: &'static mut [u8] = Box::leak(vec![0u8; x86jit::llvm::MODULE_REGION as usize + 16].into_boxed_slice());
+        let base = (region.as_ptr() as usize as u32).div_ceil(16) * 16;
+        (base, base + x86jit::llvm::MODULE_REGION)
+    }
+
+    fn tier2_fits(wasm: &[u8]) -> bool {
+        matches!(x86jit::llvm::module_layout(wasm), Some((n, false)) if n + x86jit::llvm::MODULE_STACK + 64 <= x86jit::llvm::MODULE_REGION)
+    }
+
+    /// Install the cached tier-2 module of "addr" into a new table slot.
+    fn install_cached_tier2(&mut self, addr: u32) -> Option<(u32, x86jit::Function)> {
+        let (key, _, f) = self.tier2_ir(addr)?;
+        let wasm = self.host.tier2_lookup(&key)?;
+        if !Self::tier2_fits(&wasm) {
+            return None;
+        }
+        let (base, top) = Self::tier2_region();
+        match self.host.install_tier2_function(&wasm, base, top) {
+            Ok(idx) => {
+                self.stats.tier2_installed += 1;
+                self.stats.tier2_eager += 1;
+                Some((idx, f))
+            }
+            Err(e) => {
+                self.log(&format!("tier 2: cached module of {addr:#x} not installed: {e}"));
+                None
+            }
+        }
     }
 
     /// Debug switch: trace "noopt" disables the IR optimizer everywhere,
@@ -498,24 +579,8 @@ impl Emu {
             self.tier2_done.insert(addr);
             return;
         }
-        let opts = x86jit::Options {
-            guest_base: self.g.host_offset(),
-            max_blocks: 6000,
-            trace_blocks: false,
-            flag_return: self.flag_return.contains(&addr),
-            smc_bitmap: None,
-            lookup_cache: Some(self.lookup_cache.as_ptr() as usize as u32),
-            no_opt: self.no_opt_for(addr),
-            tier_counter: None,
-            inline: !self.trace_api.contains("noinline"),
-        };
-        let f = match x86jit::translate(&GuestCode { emu: self }, addr, &opts) {
-            Ok(f) => f,
-            Err(_) => return,
-        };
-        let name = format!("x86_{addr:08x}");
-        let ll = x86jit::llvm::emit_module(&[(name.as_str(), &f)], &opts);
-        if self.host.tier2_compile(addr, idx, &ll) {
+        let Some((key, ll, _)) = self.tier2_ir(addr) else { return };
+        if self.host.tier2_compile(addr, idx, &key, &ll) {
             self.tier2_pending.insert(addr, idx);
             self.stats.tier2_requested += 1;
         } else {
@@ -539,18 +604,14 @@ impl Emu {
             return;
         }
         // data + stack must fit the region reserved for the module
-        match x86jit::llvm::module_layout(wasm) {
-            Some((n, false)) if n + x86jit::llvm::MODULE_STACK + 64 <= x86jit::llvm::MODULE_REGION => {}
-            other => {
-                self.stats.tier2_failed += 1;
-                self.log(&format!("tier 2: {addr:#x} rejected (data segments, element section: {other:?})"));
-                return;
-            }
+        if !Self::tier2_fits(wasm) {
+            self.stats.tier2_failed += 1;
+            self.log(&format!("tier 2: {addr:#x} rejected (data segments, element section: {:?})", x86jit::llvm::module_layout(wasm)));
+            return;
         }
         // the module's own data + shadow stack live in a private region
-        let region: &'static mut [u8] = Box::leak(vec![0u8; x86jit::llvm::MODULE_REGION as usize + 16].into_boxed_slice());
-        let base = (region.as_ptr() as usize as u32).div_ceil(16) * 16;
-        match self.host.replace_function(wasm, idx, base, base + x86jit::llvm::MODULE_REGION) {
+        let (base, top) = Self::tier2_region();
+        match self.host.replace_function(wasm, idx, base, top) {
             Ok(()) => {
                 self.stats.tier2_installed += 1;
                 if self.trace_api.contains("tier2") {
