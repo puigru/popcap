@@ -137,6 +137,76 @@ fn compact_path(path: &str, cch: usize) -> String {
     format!("{}...", name[..(max - 3).min(name.len())].iter().collect::<String>())
 }
 
+/// RECT helpers: read/write (l, t, r, b)
+fn rd_rect(e: &Emu, p: u32) -> [i32; 4] {
+    [e.g.u32(p) as i32, e.g.u32(p + 4) as i32, e.g.u32(p + 8) as i32, e.g.u32(p + 12) as i32]
+}
+fn wr_rect(e: &Emu, p: u32, r: [i32; 4]) {
+    for (i, v) in r.iter().enumerate() {
+        e.g.w32(p + 4 * i as u32, *v as u32);
+    }
+}
+fn rect_empty(r: [i32; 4]) -> bool {
+    r[0] >= r[2] || r[1] >= r[3]
+}
+
+fn register_rects(r: &mut Registry) {
+    r.sync(U, "IntersectRect", 3, |e, a| {
+        let (x, y) = (rd_rect(e, a.get(1)), rd_rect(e, a.get(2)));
+        let o = [x[0].max(y[0]), x[1].max(y[1]), x[2].min(y[2]), x[3].min(y[3])];
+        let o = if rect_empty(o) { [0; 4] } else { o };
+        wr_rect(e, a.get(0), o);
+        Ret::V(!rect_empty(o) as u32)
+    });
+    r.sync(U, "UnionRect", 3, |e, a| {
+        let (x, y) = (rd_rect(e, a.get(1)), rd_rect(e, a.get(2)));
+        let o = match (rect_empty(x), rect_empty(y)) {
+            (true, true) => [0; 4],
+            (true, false) => y,
+            (false, true) => x,
+            _ => [x[0].min(y[0]), x[1].min(y[1]), x[2].max(y[2]), x[3].max(y[3])],
+        };
+        wr_rect(e, a.get(0), o);
+        Ret::V(!rect_empty(o) as u32)
+    });
+    r.sync(U, "InflateRect", 3, |e, a| {
+        let x = rd_rect(e, a.get(0));
+        wr_rect(e, a.get(0), [x[0] - a.i(1), x[1] - a.i(2), x[2] + a.i(1), x[3] + a.i(2)]);
+        Ret::V(1)
+    });
+    r.sync(U, "IsRectEmpty", 1, |e, a| Ret::V(rect_empty(rd_rect(e, a.get(0))) as u32));
+    r.sync(U, "EqualRect", 2, |e, a| Ret::V((rd_rect(e, a.get(0)) == rd_rect(e, a.get(1))) as u32));
+    r.sync(U, "SetRect", 5, |e, a| {
+        wr_rect(e, a.get(0), [a.i(1), a.i(2), a.i(3), a.i(4)]);
+        Ret::V(1)
+    });
+    r.sync(U, "SetRectEmpty", 1, |e, a| {
+        wr_rect(e, a.get(0), [0; 4]);
+        Ret::V(1)
+    });
+    // the difference is a rectangle only when y covers x fully along one axis
+    r.sync(U, "SubtractRect", 3, |e, a| {
+        let (x, y) = (rd_rect(e, a.get(1)), rd_rect(e, a.get(2)));
+        let mut o = x;
+        if y[1] <= x[1] && y[3] >= x[3] {
+            if y[0] <= x[0] && y[2] > x[0] {
+                o[0] = y[2].min(x[2]);
+            } else if y[2] >= x[2] && y[0] < x[2] {
+                o[2] = y[0].max(x[0]);
+            }
+        } else if y[0] <= x[0] && y[2] >= x[2] {
+            if y[1] <= x[1] && y[3] > x[1] {
+                o[1] = y[3].min(x[3]);
+            } else if y[3] >= x[3] && y[1] < x[3] {
+                o[3] = y[1].max(x[1]);
+            }
+        }
+        let o = if rect_empty(o) { [0; 4] } else { o };
+        wr_rect(e, a.get(0), o);
+        Ret::V(!rect_empty(o) as u32)
+    });
+}
+
 fn volume_information(e: &mut Emu, a: &Args, wide: bool) -> Ret {
     let put = |e: &mut Emu, p: u32, cap: u32, s: &str| {
         if p != 0 && cap != 0 {
@@ -159,6 +229,7 @@ fn volume_information(e: &mut Emu, a: &Args, wide: bool) -> Ret {
 
 pub fn register(r: &mut Registry) {
     register_more(r);
+    register_rects(r);
     // -------------------------------------------------------------- kernel32
     r.sync(K, "DisableThreadLibraryCalls", 1, |_, _| Ret::V(1));
     r.sync(K, "AreFileApisANSI", 0, |_, _| Ret::V(1));
