@@ -2,6 +2,8 @@
 // extract it with the Rust CLI, run the game headless for N seconds with the
 // same runtime as the browser, and record what happened.
 //   node tools/compat-survey.mjs [--seconds=25] [--only=Zuma] > reports/compat.jsonl
+// --monkey: play past the title screens with seeded random clicks every 1.5 s
+// and a typed name now and then (new-user dialogs), to reach menus and play.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -37,8 +39,18 @@ for (const [base, { e }] of groups) {
   const gameDir = path.join(work, 'games', e.game_dir);
   fs.mkdirSync(path.dirname(gameDir), { recursive: true });
   if (!fs.existsSync(gameDir)) fs.symlinkSync(dir, gameDir);
+  let input = ['--clicks=' + [seconds * 0.6, seconds * 0.8].map((t) => t.toFixed(0) + ',400,300').join(';')];
+  if (opt.monkey) {
+    let seed = [...base].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+    const rnd = (n) => { seed = (seed * 1103515245 + 12345) >>> 0; return (seed >>> 8) % n; };
+    const clicks = [];
+    for (let t = 8; t < seconds - 1; t += 1.5) clicks.push(t.toFixed(1) + ',' + (20 + rnd(600)) + ',' + (20 + rnd(440)));
+    const keys = [];
+    for (let t = 14; t < seconds - 1; t += 9) keys.push(t + ',Codex\\n');
+    input = ['--clicks=' + clicks.join(';'), '--keys=' + keys.join(';')];
+  }
   const r = spawnSync('timeout', [String(seconds + 60), 'node', path.join(root, 'web/run-node.mjs'), gameDir, e.game_exe,
-    '--seconds=' + seconds, '--out=' + out, '--frames=60', '--clicks=' + [seconds * 0.6, seconds * 0.8].map((t) => t.toFixed(0) + ',400,300').join(';'),
+    '--seconds=' + seconds, '--out=' + out, '--frames=60', ...input,
     ...(opt.trace ? ['--trace=' + opt.trace] : [])],
     { encoding: 'utf8', maxBuffer: 64 << 20 });
   const log = (r.stdout ?? '') + (r.stderr ?? '');
