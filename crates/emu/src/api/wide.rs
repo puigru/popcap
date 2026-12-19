@@ -101,7 +101,8 @@ pub fn register(r: &mut Registry) {
         Ret::V((t.encode_utf16().count() as u32).min(a.get(2) - 1))
     });
     r.sync(U, "GetWindowTextLengthW", 1, |e, a| Ret::V(e.user.windows.get(&a.get(0)).map_or(0, |w| w.title.encode_utf16().count() as u32)));
-    // DEVMODEW: the 32-character device name is 64 bytes, so every later field is 32 bytes further
+    // DEVMODEW: the 32-character device and form names are 64 bytes each, so
+    // dmSpecVersion..dmCollate move by 32 bytes and dmLogPixels.. by 64
     r.sync(U, "EnumDisplaySettingsW", 3, |e, a| {
         let tmp = e.alloc(220);
         let args = Args { esp: a.esp, v: vec![0, a.get(1), tmp] };
@@ -110,9 +111,11 @@ pub fn register(r: &mut Registry) {
         let r = f(e, &args);
         if r == Ret::V(1) {
             let p = a.get(2);
-            let body = e.g.slice(tmp + 32, 124).to_vec();
-            e.g.fill(p, 64, 0);
-            e.g.write(p + 64, &body);
+            let head = e.g.slice(tmp + 32, 38).to_vec();
+            let tail = e.g.slice(tmp + 102, 54).to_vec();
+            e.g.fill(p, 220, 0);
+            e.g.write(p + 64, &head);
+            e.g.write(p + 166, &tail);
             e.g.w16(p + 68, 220);
         }
         e.heap.free(tmp);
