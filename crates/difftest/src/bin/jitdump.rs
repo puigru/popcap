@@ -97,13 +97,21 @@ fn sweep(img: &Image) {
     }
     let opts = Options::default();
     let (mut ok, mut bad, mut failed, mut dispatch, mut bytes, mut panics) = (0, 0, 0, 0, 0usize, 0);
+    // unsupported instruction forms: form -> (count, first address)
+    let mut unimpl: std::collections::BTreeMap<String, (usize, u32)> = Default::default();
     std::panic::set_hook(Box::new(|_| {}));
     for &t in &targets {
         // call targets found by a byte scan include data: the compiler may give up loudly
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| x86jit::compile_wasm(img, t, &opts).map(|(w, _)| w)));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| x86jit::compile_wasm(img, t, &opts)));
         match r {
             Err(_) => panics += 1,
-            Ok(Ok(wasm)) => {
+            Ok(Ok((wasm, f))) => {
+                for &a in &f.unimplemented {
+                    let o = (a - img.base) as usize;
+                    let ins = iced_x86::Decoder::with_ip(32, &img.mem[o..(o + 15).min(img.mem.len())], a as u64, 0).decode();
+                    let e = unimpl.entry(format!("{:?}", ins.code())).or_insert((0, a));
+                    e.0 += 1;
+                }
                 bytes += wasm.len();
                 if let Err(err) = wasmparser::validate(&wasm) {
                     bad += 1;
@@ -122,4 +130,7 @@ fn sweep(img: &Image) {
         }
     }
     println!("{} call targets: {ok} valid, {bad} invalid, {failed} not compiled, {panics} panicked; ~{dispatch} with br_table dispatch; {bytes} wasm bytes", targets.len());
+    for (form, (n, a)) in &unimpl {
+        println!("unimplemented {form}: {n} (first at {a:#x})");
+    }
 }
