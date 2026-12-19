@@ -13,6 +13,7 @@ use crate::gfx::{new_object, vtable_in, PixFmt, Surface};
 use crate::process::{with, Emu};
 
 pub(crate) mod fast;
+pub(crate) mod d3d9;
 
 const D3D_OK: u32 = 0;
 const E_NOINTERFACE: u32 = 0x8000_4002;
@@ -81,6 +82,8 @@ pub struct D3d {
     pub stats_at: f64,
     /// states already reported by --trace=d3dpath
     pub logged: std::collections::HashSet<String>,
+    /// Direct3D 9 objects (devices share "devices" with version 7)
+    pub d9: d3d9::State,
 }
 
 const IDENTITY: [f32; 16] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
@@ -1021,6 +1024,59 @@ fn draw_primitive(e: &mut Emu, devobj: u32, kind: u32, fvf: u32, p: u32, n: u32,
     Ret::V(D3D_OK)
 }
 
+/// Clear(count, rects, flags, color, z, stencil): Direct3D 7 and 9 alike.
+pub(crate) fn clear(e: &mut Emu, a: &Args) -> Ret {
+    let Some(d) = e.d3d.devices.get(&a.get(0)).cloned() else { return Ret::V(DDERR_INVALIDPARAMS) };
+    let Some(rt) = e.dd.surfaces.get(&d.target).cloned() else { return Ret::V(DDERR_INVALIDPARAMS) };
+    let (count, rects, mut flags, color, z) = (a.get(1), a.get(2), a.get(3), a.get(4), f32::from_bits(a.get(5)));
+    let [vx, vy, vw, vh, _, _] = d.vp;
+    let mut list = Vec::new();
+    if count == 0 || rects == 0 {
+        list.push((vx as i32, vy as i32, (vx + vw) as i32, (vy + vh) as i32));
+    } else {
+        for i in 0..count {
+            let r = rects + 16 * i;
+            list.push((e.g.u32(r) as i32, e.g.u32(r + 4) as i32, e.g.u32(r + 8) as i32, e.g.u32(r + 12) as i32));
+        }
+    }
+    // colour: on the GPU when Direct3D renders there
+    if flags & 1 != 0 && crate::gpu::enabled(e) && !matches!(rt.fmt, PixFmt::Z16) {
+        let id = crate::gpu::gpu_write(e, rt.obj);
+        if id != 0 {
+            let words: Vec<i32> = list.iter().flat_map(|&(l, t, r, b)| [l, t, r, b]).collect();
+            let alpha = matches!(rt.fmt, PixFmt::Argb8888 | PixFmt::Argb4444 | PixFmt::Argb1555);
+            e.host.gpu_clear(id, words.as_ptr() as usize as u32, list.len() as u32, color, alpha);
+            flags &= !1;
+        }
+    }
+    if flags & 1 != 0 {
+        crate::gpu::cpu_write(e, rt.obj, "Clear on the CPU");
+        let c = argb(color);
+        let mem = e.g.slice_mut(rt.bits, (rt.pitch * rt.height) as usize);
+        for &(l, t, r, b) in &list {
+            for y in t.max(0)..b.min(rt.height as i32) {
+                for x in l.max(0)..r.min(rt.width as i32) {
+                    encode(mem, (y as u32 * rt.pitch + x as u32 * rt.bpp) as usize, rt.bpp, rt.fmt, c);
+                }
+            }
+        }
+    }
+    if flags & 2 != 0 && rt.zbuf != 0 {
+        if let Some(zs) = e.dd.surfaces.get(&rt.zbuf).cloned() {
+            let zd = e.d3d.zdata.entry(zs.obj).or_default();
+            zd.resize((zs.width * zs.height) as usize, 1.0);
+            for &(l, t, r, b) in &list {
+                for y in t.max(0)..b.min(zs.height as i32) {
+                    for x in l.max(0)..r.min(zs.width as i32) {
+                        zd[(y as u32 * zs.width + x as u32) as usize] = z;
+                    }
+                }
+            }
+        }
+    }
+    Ret::V(D3D_OK)
+}
+
 fn device_vtable(e: &mut Emu) -> u32 {
     let fresh = !e.dd.vtables.contains_key("IDirect3DDevice7");
     let v = vtable_in(
@@ -1063,57 +1119,7 @@ fn device_vtable(e: &mut Emu) -> u32 {
                 Ret::V(D3D_OK)
             }),
             // Clear(count, rects, flags, color, z, stencil)
-            ("Clear", 7, |e, a| {
-                let Some(d) = e.d3d.devices.get(&a.get(0)).cloned() else { return Ret::V(DDERR_INVALIDPARAMS) };
-                let Some(rt) = e.dd.surfaces.get(&d.target).cloned() else { return Ret::V(DDERR_INVALIDPARAMS) };
-                let (count, rects, mut flags, color, z) = (a.get(1), a.get(2), a.get(3), a.get(4), f32::from_bits(a.get(5)));
-                let [vx, vy, vw, vh, _, _] = d.vp;
-                let mut list = Vec::new();
-                if count == 0 || rects == 0 {
-                    list.push((vx as i32, vy as i32, (vx + vw) as i32, (vy + vh) as i32));
-                } else {
-                    for i in 0..count {
-                        let r = rects + 16 * i;
-                        list.push((e.g.u32(r) as i32, e.g.u32(r + 4) as i32, e.g.u32(r + 8) as i32, e.g.u32(r + 12) as i32));
-                    }
-                }
-                // colour: on the GPU when Direct3D renders there
-                if flags & 1 != 0 && crate::gpu::enabled(e) && !matches!(rt.fmt, PixFmt::Z16) {
-                    let id = crate::gpu::gpu_write(e, rt.obj);
-                    if id != 0 {
-                        let words: Vec<i32> = list.iter().flat_map(|&(l, t, r, b)| [l, t, r, b]).collect();
-                        let alpha = matches!(rt.fmt, PixFmt::Argb8888 | PixFmt::Argb4444 | PixFmt::Argb1555);
-                        e.host.gpu_clear(id, words.as_ptr() as usize as u32, list.len() as u32, color, alpha);
-                        flags &= !1;
-                    }
-                }
-                if flags & 1 != 0 {
-                    crate::gpu::cpu_write(e, rt.obj, "Clear on the CPU");
-                    let c = argb(color);
-                    let mem = e.g.slice_mut(rt.bits, (rt.pitch * rt.height) as usize);
-                    for &(l, t, r, b) in &list {
-                        for y in t.max(0)..b.min(rt.height as i32) {
-                            for x in l.max(0)..r.min(rt.width as i32) {
-                                encode(mem, (y as u32 * rt.pitch + x as u32 * rt.bpp) as usize, rt.bpp, rt.fmt, c);
-                            }
-                        }
-                    }
-                }
-                if flags & 2 != 0 && rt.zbuf != 0 {
-                    if let Some(zs) = e.dd.surfaces.get(&rt.zbuf).cloned() {
-                        let zd = e.d3d.zdata.entry(zs.obj).or_default();
-                        zd.resize((zs.width * zs.height) as usize, 1.0);
-                        for &(l, t, r, b) in &list {
-                            for y in t.max(0)..b.min(zs.height as i32) {
-                                for x in l.max(0)..r.min(zs.width as i32) {
-                                    zd[(y as u32 * zs.width + x as u32) as usize] = z;
-                                }
-                            }
-                        }
-                    }
-                }
-                Ret::V(D3D_OK)
-            }),
+            ("Clear", 7, clear),
             ("SetTransform", 3, |e, a| {
                 let m = read_matrix(e, a.get(2));
                 if let Some(d) = dev(e, a) {

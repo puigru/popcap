@@ -88,7 +88,7 @@ const DDERR_VERTICALBLANKINPROGRESS: u32 = 0x8876_0219;
 
 /// The display adapter reported to games (DirectDraw and EnumDisplayDevices).
 pub(crate) const ADAPTER_NAME: &str = "NVIDIA GeForce 6600";
-const ADAPTER_GUID: [u8; 16] = [0xD7, 0xB7, 0x1E, 0x3E, 0x40, 0xB3, 0x11, 0xCF, 0x8C, 0x6E, 0x0F, 0x3A, 0x47, 0x9C, 0x6A, 0x21];
+pub(crate) const ADAPTER_GUID: [u8; 16] = [0xD7, 0xB7, 0x1E, 0x3E, 0x40, 0xB3, 0x11, 0xCF, 0x8C, 0x6E, 0x0F, 0x3A, 0x47, 0x9C, 0x6A, 0x21];
 
 /// A 60 Hz beam derived from the clock: (scanline, in vertical blank).
 /// Games that time their drawing by polling the scanline need it to move.
@@ -240,7 +240,8 @@ fn dd7_vtable_base(e: &mut Emu) -> u32 {
                 // their own 2D renderers.
                 let p = a.get(1);
                 e.g.fill(p, 1072, 0);
-                if !crate::gpu::enabled(e) {
+                // debug: "gpuid" reports the GPU adapter without a GPU (to test 3D paths)
+                if !crate::gpu::enabled(e) && !e.trace_api.contains("gpuid") {
                     e.g.put_cstr(p, "display", 512);
                     e.g.put_cstr(p + 512, "WebGPU", 512);
                     e.g.w32(p + 1032, 0x10DE);
@@ -1076,7 +1077,7 @@ fn window_origin(e: &Emu) -> (i32, i32) {
 }
 
 /// Hand the visible part of the primary surface to the host.
-fn present(e: &mut Emu, primary: u32) {
+pub(crate) fn present(e: &mut Emu, primary: u32) {
     let Some(s) = e.dd.surfaces.get(&primary).cloned() else { return };
     let (w, h) = match e.user.windows.get(&e.dd.hwnd).or_else(|| e.user.main_window()) {
         Some(win) if !e.dd.fullscreen => (win.w.clamp(1, s.width as i32) as u32, win.h.clamp(1, s.height as i32) as u32),
@@ -1149,6 +1150,7 @@ pub fn register(r: &mut Registry) {
     r.sync("DDRAW.DLL", "DirectDrawCreate", 3, direct_draw_create);
     r.sync("DDRAW.DLL", "DirectDrawEnumerateA", 2, |_, _| Ret::V(DD_OK));
     r.sync("DDRAW.DLL", "DirectDrawEnumerateExA", 3, |_, _| Ret::V(DD_OK));
+    r.sync("D3D9.DLL", "Direct3DCreate9", 1, crate::d3d::d3d9::direct3d_create9);
     crate::sound::register(r);
     crate::dinput::register(r);
 }
