@@ -1,13 +1,22 @@
 // WebAudio output for the emulated DirectSound mixer.  The runtime mixes on
 // demand (rt_audio_render), and its sound-buffer play cursors advance only by
 // what was rendered, so the game's streaming code runs on the real audio
-// clock.  A timer keeps about LEAD seconds of audio queued in the worklet.
-const LEAD = 0.08;
+// clock.  A timer keeps LEAD seconds of audio queued in the worklet, measured
+// by what the worklet has really played: a sound the game starts is heard
+// LEAD seconds later at most, however often the timer ran late.
+const LEAD = 0.06;
 
 export async function createAudio(render) {
   const ctx = new AudioContext({ latencyHint: 'interactive' });
   await ctx.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url));
-  const node = new AudioWorkletNode(ctx, 'game-audio', { outputChannelCount: [2] });
+  // frames the worklet has played from the queue: shared memory when the page
+  // is cross-origin isolated, else messages
+  const sab = typeof SharedArrayBuffer === 'function' && self.crossOriginIsolated ? new SharedArrayBuffer(4) : null;
+  const shared = sab ? new Int32Array(sab) : null;
+  let reported = 0;
+  const node = new AudioWorkletNode(ctx, 'game-audio', { outputChannelCount: [2], processorOptions: { consumed: sab } });
+  if (!sab) node.port.onmessage = (e) => (reported = e.data);
+  const played = () => (shared ? Atomics.load(shared, 0) : reported);
   const gain = ctx.createGain();
   node.connect(gain).connect(ctx.destination);
   // test hook: ?audiotap=1 measures what the worklet actually outputs
@@ -28,8 +37,8 @@ export async function createAudio(render) {
   }
   const rate = ctx.sampleRate;
   let sent = 0;
-  let started = null;
   let wall = performance.now();
+  const stats = { underruns: 0, maxQueued: 0 };
   const pump = () => {
     const now = performance.now();
     if (ctx.state !== 'running') {
@@ -38,24 +47,29 @@ export async function createAudio(render) {
       // streaming code waiting for its play cursor would stall the game
       const frames = Math.min(Math.floor(((now - wall) / 1000) * rate), rate / 4);
       if (frames >= 128) { render(frames); wall = now; }
-      started = null;
       return;
     }
+    // after a stall (background tab) the game's clock skips ahead with the
+    // samples dropped, as while suspended
+    const gap = now - wall;
     wall = now;
-    if (started === null) { started = ctx.currentTime; sent = 0; }
-    const consumed = (ctx.currentTime - started) * rate;
-    let need = Math.floor(consumed + LEAD * rate - sent);
-    // after a stall (background tab) do not try to catch up on lost time
-    if (need > rate) { sent = Math.floor(consumed); need = Math.floor(LEAD * rate); }
+    if (gap > 500) render(Math.min(Math.floor((gap / 1000) * rate), rate));
+    const queued = (sent - played()) | 0;
+    if (queued <= 0) stats.underruns++;
+    stats.maxQueued = Math.max(stats.maxQueued, queued);
+    const need = Math.floor(LEAD * rate) - Math.max(0, queued);
     if (need >= 128) {
       const pcm = render(need);
       node.port.postMessage(pcm, [pcm.buffer]);
-      sent += need;
+      sent = (sent + need) | 0;
     }
   };
   const timer = setInterval(pump, 10);
   return {
     rate,
+    stats,
+    /// audio queued in the worklet right now, in milliseconds
+    get queuedMs() { return (((sent - played()) | 0) / rate) * 1000; },
     get state() { return ctx.state; },
     get tap() { return tap && { ...tap, rms: Math.sqrt(tap.sumSq / Math.max(1, tap.n)) }; },
     resume: () => ctx.resume(),
