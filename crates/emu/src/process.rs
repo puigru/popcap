@@ -580,8 +580,11 @@ impl Emu {
     }
 
     pub fn is_executable(&self, addr: u32) -> bool {
+        // Windows XP applications run without DEP: any readable committed
+        // memory executes (ATL builds window procedure thunks on the heap).
+        // Such code is compiled with self-modifying-code checks.
         self.modules.iter().any(|m| addr >= m.base && addr < m.base + m.size && m.is_code(addr))
-            || self.vm.region_of(addr).is_some_and(|(_, _, p)| p & 0xF0 != 0)
+            || self.vm.region_of(addr).is_some_and(|(_, _, p)| p & 0xFE != 0)
     }
 
     /// Code in writable memory (packer stubs, RWX sections, VirtualAlloc'd code)
