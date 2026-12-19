@@ -889,6 +889,27 @@ fn register_more(r: &mut Registry) {
     r.sync(U, "GetMenu", 1, |_, _| Ret::V(0));
     r.sync(U, "DrawMenuBar", 1, |_, _| Ret::V(1));
     r.sync(U, "DestroyMenu", 1, |_, _| Ret::V(1));
+    // menus are never shown: handles exist, edits succeed, items are unchecked and enabled
+    r.sync(U, "CreateMenu", 0, |_, _| Ret::V(0x0009_0000));
+    r.sync(U, "CreatePopupMenu", 0, |_, _| Ret::V(0x0009_0004));
+    r.sync(U, "LoadMenuA", 2, |_, _| Ret::V(0x0009_0008));
+    r.sync(U, "LoadMenuW", 2, |_, _| Ret::V(0x0009_0008));
+    r.sync(U, "GetSubMenu", 2, |_, _| Ret::V(0x0009_000C));
+    r.sync(U, "GetSystemMenu", 2, |_, _| Ret::V(0x0009_0010));
+    r.sync(U, "GetMenuItemCount", 1, |_, _| Ret::V(0));
+    r.sync(U, "GetMenuItemID", 2, |_, _| Ret::V(u32::MAX));
+    r.sync(U, "GetMenuState", 3, |_, _| Ret::V(0));
+    r.sync(U, "CheckMenuItem", 3, |_, _| Ret::V(0)); // previous state: MF_UNCHECKED
+    r.sync(U, "EnableMenuItem", 3, |_, _| Ret::V(0)); // previous state: MF_ENABLED
+    r.sync(U, "CheckMenuRadioItem", 5, |_, _| Ret::V(1));
+    for (name, n) in [("AppendMenuA", 4), ("AppendMenuW", 4), ("InsertMenuA", 5), ("InsertMenuW", 5), ("ModifyMenuA", 5), ("ModifyMenuW", 5), ("DeleteMenu", 3), ("RemoveMenu", 3), ("SetMenuItemInfoA", 4), ("SetMenuItemInfoW", 4), ("InsertMenuItemA", 4), ("InsertMenuItemW", 4)] {
+        r.sync(U, name, n, |_, _| Ret::V(1));
+    }
+    for (name, n) in [("GetMenuItemInfoA", 4), ("GetMenuItemInfoW", 4), ("GetMenuStringA", 5), ("GetMenuStringW", 5)] {
+        r.sync(U, name, n, |_, _| Ret::V(0));
+    }
+    r.sync(U, "TrackPopupMenu", 7, |_, _| Ret::V(0));
+    r.sync(U, "TrackPopupMenuEx", 6, |_, _| Ret::V(0));
     r.sync(U, "RegisterClipboardFormatA", 1, |e, a| {
         let n = e.g.cstr(a.get(0));
         let next = 0xC100 + e.user.reg_messages.len() as u32;
