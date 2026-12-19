@@ -81,6 +81,18 @@ for (const step of (opt.steps ?? '').split(';').filter(Boolean)) {
     await sleep(0.12);
     await page.mouse.up();
   } else if (cmd === 'type') await page.keyboard.type(arg, { delay: 80 });
+  else if (cmd === 'move') {
+    const [x, y] = arg.split(',').map(Number);
+    const box = await (await page.$('#screen')).boundingBox();
+    const [fw, fh] = await page.evaluate(() => [window.popcap?.frameW ?? 800, window.popcap?.frameH ?? 600]);
+    await page.mouse.move(box.x + (x / fw) * box.width, box.y + (y / fh) * box.height, { steps: 8 });
+  } else if (cmd === 'cursor') console.log(stamp(), 'cursor:', await page.evaluate(() => document.querySelector('#screen').style.cursor.slice(0, 60)));
+  else if (cmd === 'cursorpng') {
+    // the page's cursor image (a cursor the game made) as NN-name.png
+    const url = await page.evaluate(() => /url\("?(data:[^")]+)/.exec(document.querySelector('#screen').style.cursor)?.[1] ?? null);
+    if (url) fs.writeFileSync(out + '/' + String(n++).padStart(2, '0') + '-' + arg + '.png', Buffer.from(url.split(',')[1], 'base64'));
+    console.log(stamp(), 'cursor image', url ? 'saved' : 'none');
+  }
   else if (cmd === 'key') await page.keyboard.press(arg);
   else if (cmd === 'shot') await canvasShot(String(n++).padStart(2, '0') + '-' + arg);
   else if (cmd === 'page') await shot(String(n++).padStart(2, '0') + '-' + arg);
