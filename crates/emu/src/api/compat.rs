@@ -161,6 +161,9 @@ pub fn register(r: &mut Registry) {
     register_more(r);
     // -------------------------------------------------------------- kernel32
     r.sync(K, "DisableThreadLibraryCalls", 1, |_, _| Ret::V(1));
+    r.sync(K, "AreFileApisANSI", 0, |_, _| Ret::V(1));
+    r.sync(K, "SetFileApisToANSI", 0, |_, _| Ret::V(0));
+    r.sync(K, "SetFileApisToOEM", 0, |_, _| Ret::V(0));
     // matches CPUID: MMX, SSE, SSE2, RDTSC, CMPXCHG8B
     r.sync(K, "IsProcessorFeaturePresent", 1, |_, a| Ret::V(matches!(a.get(0), 2 | 3 | 6 | 8 | 10) as u32));
     // LASTINPUTINFO { cbSize, dwTime }: the user is always active
