@@ -53,7 +53,9 @@ for (const [base, { e }] of groups) {
     '--seconds=' + seconds, '--out=' + out, '--frames=60', ...input,
     // --tier2=N: LLVM tier 2 as in the browser (threshold 5000 there), with a compile cache
     ...(opt.tier2 ? ['--tier2=' + opt.tier2, '--tier2cache=' + path.join(work, 'tier2cache')] : []),
-    ...(opt.trace ? ['--trace=' + opt.trace] : [])],
+    ...(opt.trace ? ['--trace=' + opt.trace] : []),
+    // --screen=WxH: the desktop size (a widescreen desktop changes what the games pick)
+    ...(opt.screen ? ['--screen=' + opt.screen] : [])],
     { encoding: 'utf8', maxBuffer: 64 << 20 });
   const log = (r.stdout ?? '') + (r.stderr ?? '');
   if (opt.log) {
