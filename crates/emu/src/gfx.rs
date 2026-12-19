@@ -385,7 +385,7 @@ async fn enum_display_modes(a: Args) -> Ret {
 fn patch_async_methods(e: &mut Emu, vt: u32, iface: &str) {
     let t = e.thunk_custom(
         "DDRAW.DLL",
-        &format!("{iface}::EnumDisplayModes"),
+        &format!("{iface}::EnumDisplayModes (async)"),
         ApiDef { nargs: 5, conv: Conv::Stdcall, func: ApiFn::Async(|a| crate::api::boxed(enum_display_modes(a))) },
     );
     e.g.w32(vt + 4 * 8, t);
