@@ -1565,11 +1565,13 @@ fn get_proc_address(e: &mut Emu, h: u32, name_ptr: u32) -> u32 {
             return e.thunk_for(&m.name, &name);
         }
         e.log(&format!("GetProcAddress({}, {name}): not emulated", m.name));
-        // Outside KERNEL32 (whose callers probe for optional functions such
-        // as FlsAlloc), hand out a thunk that reports the missing API only if
-        // it is ever called: packed DLLs resolve their whole import list
-        // this way and give up on the first failure.
-        if m.name != "KERNEL32.DLL" && name_ptr >= 0x10000 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '@') {
+        // Hand out a thunk that reports the missing API only if it is ever
+        // called: packed DLLs (UPX, bass) resolve their whole import list
+        // this way and give up on the first failure.  KERNEL32 functions that
+        // Windows XP lacks stay absent: runtimes probe for them (FlsAlloc,
+        // EncodePointer, ...) and fall back.
+        let probe = m.name == "KERNEL32.DLL" && is_post_xp_kernel32(&name);
+        if !probe && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '@' || c == '#') {
             return e.thunk_for(&m.name, &name);
         }
         set_last_error(e, 127);
@@ -1712,4 +1714,59 @@ fn locale_info(lctype: u32) -> String {
         _ => "",
     }
     .to_string()
+}
+
+/// KERNEL32 exports added after Windows XP SP3 that runtimes probe for with
+/// GetProcAddress (and work without).
+fn is_post_xp_kernel32(name: &str) -> bool {
+    name.starts_with("Fls")
+        || name.ends_with("Ex") && (name.starts_with("InitializeCriticalSection") || name.starts_with("CreateEvent") || name.starts_with("CreateSemaphore") || name.starts_with("CreateMutex") || name.starts_with("GetLocaleInfo") || name.starts_with("LCMapString") || name.starts_with("CompareString"))
+        || name.starts_with("InitOnce")
+        || name.starts_with("CreateThreadpool")
+        || name.contains("Threadpool")
+        || name.contains("SRWLock")
+        || name.contains("ConditionVariable")
+        || matches!(
+            name,
+            "EncodePointer"
+                | "DecodePointer"
+                | "EncodeSystemPointer"
+                | "DecodeSystemPointer"
+                | "SetThreadStackGuarantee"
+                | "GetTickCount64"
+                | "FlushProcessWriteBuffers"
+                | "GetCurrentProcessorNumber"
+                | "GetLogicalProcessorInformation"
+                | "GetLogicalProcessorInformationEx"
+                | "CreateSymbolicLinkW"
+                | "CreateSymbolicLinkA"
+                | "SetDefaultDllDirectories"
+                | "AddDllDirectory"
+                | "GetFileInformationByHandleEx"
+                | "SetFileInformationByHandle"
+                | "GetSystemTimePreciseAsFileTime"
+                | "SetThreadPreferredUILanguages"
+                | "GetThreadPreferredUILanguages"
+                | "GetUserDefaultLocaleName"
+                | "LocaleNameToLCID"
+                | "LCIDToLocaleName"
+                | "IsValidLocaleName"
+                | "EnumSystemLocalesEx"
+                | "GetDateFormatEx"
+                | "GetTimeFormatEx"
+                | "GetDynamicTimeZoneInformation"
+                | "QueryFullProcessImageNameW"
+                | "QueryFullProcessImageNameA"
+                | "Wow64DisableWow64FsRedirection"
+                | "Wow64RevertWow64FsRedirection"
+                | "IsWow64Process"
+                | "GetNativeSystemInfo"
+                | "SetProcessDEPPolicy"
+                | "GetProcessDEPPolicy"
+                | "RegisterApplicationRestart"
+                | "RegisterApplicationRecoveryCallback"
+                | "GetErrorMode"
+                | "SetSearchPathMode"
+                | "AppPolicyGetProcessTerminationMethod"
+        )
 }

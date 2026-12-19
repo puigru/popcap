@@ -233,6 +233,43 @@ pub fn register(r: &mut Registry) {
     // -------------------------------------------------------------- kernel32
     r.sync(K, "DisableThreadLibraryCalls", 1, |_, _| Ret::V(1));
     r.sync(K, "AreFileApisANSI", 0, |_, _| Ret::V(1));
+    // no paging: locked memory is just memory
+    r.sync(K, "VirtualLock", 2, |_, _| Ret::V(1));
+    r.sync(K, "VirtualUnlock", 2, |_, _| Ret::V(1));
+    r.sync(K, "GetUserDefaultUILanguage", 0, |_, _| Ret::V(0x409));
+    r.sync(K, "GetSystemDefaultUILanguage", 0, |_, _| Ret::V(0x409));
+    // OpenFile(name, OFSTRUCT*, style): the 16-bit era file API
+    r.sync(K, "OpenFile", 3, |e, a| {
+        let (path, of, style) = (e.g.cstr(a.get(0)), a.get(1), a.get(2));
+        let full = e.vfs.resolve(&path);
+        if of != 0 {
+            e.g.fill(of, 136, 0);
+            e.g.w8(of, 136);
+            e.g.put_cstr(of + 8, &full, 128);
+        }
+        let exists = e.vfs.exists_file(&path);
+        let fail = |e: &mut Emu| {
+            if of != 0 {
+                e.g.w16(of + 2, 2); // nErrCode: file not found
+            }
+            Ret::V(u32::MAX)
+        };
+        if style & 0x4000 != 0 {
+            // OF_EXIST
+            return if exists { Ret::V(1) } else { fail(e) };
+        }
+        if style & 0x200 != 0 {
+            // OF_DELETE
+            return if e.vfs.remove(&path) { Ret::V(1) } else { fail(e) };
+        }
+        let write = style & 3 != 0;
+        let disp = if style & 0x1000 != 0 { 2 } else { 3 }; // OF_CREATE: CREATE_ALWAYS
+        let access = if write { 0xC000_0000 } else { 0x8000_0000 };
+        match crate::api::kernel32::create_file(e, &path, access, disp) {
+            Ret::V(h) if h != u32::MAX => Ret::V(h),
+            _ => fail(e),
+        }
+    });
     r.sync(K, "SetFileApisToANSI", 0, |_, _| Ret::V(0));
     r.sync(K, "SetFileApisToOEM", 0, |_, _| Ret::V(0));
     // matches CPUID: MMX, SSE, SSE2, RDTSC, CMPXCHG8B
