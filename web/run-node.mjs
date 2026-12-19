@@ -156,6 +156,7 @@ function finish() {
   if (opt.wav) writeWav(opt.wav);
   if (tier2) console.log('tier 2 cache hits:', cacheHits);
   console.log(rt.rt_stats());
+  if ((opt.trace ?? '').includes('threads')) console.log(rt.rt_threads());
   if ((opt.trace ?? '').includes('blocks')) console.log(rt.rt_trace_dump(Number(opt.dump ?? 60)));
   // --memdump=HEXADDR:HEXLEN:FILE writes guest memory (e.g. an unpacked DLL image)
   if (opt.memdump) {

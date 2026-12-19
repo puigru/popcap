@@ -230,16 +230,17 @@ fn tick() {
     if glue(|g| g.running.is_some() || g.finished) {
         return;
     }
-    // start threads created since the last tick
-    let new: Vec<(u32, u32, u32)> = with(|e| {
-        let ids = std::mem::take(&mut e.new_threads);
-        ids.iter().map(|t| (*t, e.threads[t].cpu, e.threads[t].start)).collect()
+    // start the oldest thread created since the last tick; starting runs it,
+    // so the others stay queued for the following ticks.  Threads created
+    // suspended wait in the queue for ResumeThread.
+    let new = with(|e| {
+        let i = e.new_threads.iter().position(|t| e.threads.get(t).is_some_and(|t| t.suspend_count == 0))?;
+        let t = e.new_threads.remove(i);
+        Some((t, e.threads[&t].cpu, e.threads[&t].start))
     });
-    for (tid, cpu, start) in new {
+    if let Some((tid, cpu, start)) = new {
         start_thread(tid, cpu, start);
-        if glue(|g| g.running.is_some()) {
-            return;
-        }
+        return;
     }
     let now = perf_now();
     let (pick, earliest) = with(|e| {
@@ -476,6 +477,20 @@ pub fn rt_stats() -> String {
             top.join(", "),
             codes
         )
+    })
+}
+
+/// Debug: scheduler state (which thread runs, what every thread waits for).
+#[wasm_bindgen]
+pub fn rt_threads() -> String {
+    let (running, pending) = glue(|g| (g.running, g.tick_pending));
+    let now = perf_now();
+    with(|e| {
+        let mut s = format!("running {running:x?}, tick pending {pending}, now {now:.0}, signal_gen {}\n", e.signal_gen);
+        for (tid, t) in &e.threads {
+            s.push_str(&format!("  thread {tid:#x}: wait {:?} gen {} suspend {} exited {:?} eip {:#x}\n", t.wait, t.wait_gen, t.suspend_count, t.exited, t.u32(x86jit::abi::CPU_EIP)));
+        }
+        s
     })
 }
 
