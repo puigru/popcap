@@ -698,6 +698,34 @@ pub fn rt_code_cache_version() -> String {
     x86jit::SOURCE_HASH.to_string()
 }
 
+/// Changes whenever the game may have changed its cursor: poll it each frame
+/// and call rt_cursor when it moved on.
+#[wasm_bindgen]
+pub fn rt_cursor_gen() -> u32 {
+    with(|e| e.user.cursor_gen)
+}
+
+/// The cursor the game shows: { css } with a CSS cursor keyword ("none" while
+/// it is hidden or the game draws its own), or { id, w, h, hx, hy, rgba } for
+/// a cursor the game made (CreateCursor).
+#[wasm_bindgen]
+pub fn rt_cursor() -> JsValue {
+    use emu::api::user32::{cursor_look, CursorLook};
+    let o = Object::new();
+    with(|e| match cursor_look(&e.user) {
+        CursorLook::Css(css) => {
+            let _ = Reflect::set(&o, &"css".into(), &css.into());
+        }
+        CursorLook::Image(id, img) => {
+            for (k, v) in [("id", id), ("w", img.w), ("h", img.h), ("hx", img.hx), ("hy", img.hy)] {
+                let _ = Reflect::set(&o, &k.into(), &v.into());
+            }
+            let _ = Reflect::set(&o, &"rgba".into(), &Uint8Array::from(&img.rgba[..]));
+        }
+    });
+    o.into()
+}
+
 /// Slice length (ms) while several threads are ready (default 3; tuning knob).
 #[wasm_bindgen]
 pub fn rt_set_shared_quantum(ms: f64) {

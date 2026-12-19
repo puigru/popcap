@@ -138,6 +138,8 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
   return {
     frame: () => rt.rt_frame(),
     input: (kind, a, b, c) => rt.rt_input(kind, a, b, c),
+    cursorGen: () => rt.rt_cursor_gen(),
+    cursor: () => rt.rt_cursor(),
     stats: () => rt.rt_stats(),
     tier2: counters,
     audio,

@@ -266,7 +266,8 @@ async function launch(bytes, entry, report) {
   }
 
   // display-rate pacing: each animation frame releases threads waiting on vsync
-  const tick = () => { if (running) { runtime.frame(); requestAnimationFrame(tick); } };
+  const followCursor = cursorFollower(canvas, runtime, () => frameW);
+  const tick = () => { if (running) { runtime.frame(); followCursor(); requestAnimationFrame(tick); } };
   requestAnimationFrame(tick);
   let lastPresents = 0, lastT = performance.now();
   setInterval(() => {
@@ -279,6 +280,42 @@ async function launch(bytes, entry, report) {
     $('#player-status').textContent = fps.toFixed(0) + ' fps · ' + presenter.kind + ' · ' + fn + ' functions recompiled · ' + t2 + ' optimized by LLVM';
   }, 1000);
   bindInput(canvas, runtime, () => [frameW, frameH]);
+}
+
+// The page's pointer follows the game's cursor: hidden while the game draws
+// its own (SetCursor(NULL), ShowCursor(FALSE)), the matching CSS cursor for
+// system cursors, and an image for cursors the game created. Created cursors
+// are scaled with the canvas so they match the game's pixels.
+function cursorFollower(canvas, runtime, frameWidth) {
+  let gen = -1, scale = 0, look = null;
+  const images = new Map();
+  // CSS pixels per game pixel, in half steps (cursor images are cached per scale)
+  const cssScale = () => Math.max(1, Math.round((canvas.getBoundingClientRect().width / Math.max(1, frameWidth())) * 2) / 2);
+  const css = (c) => {
+    if (c.css) return c.css;
+    const s = scale;
+    const key = c.id + '@' + s;
+    if (!images.has(key)) {
+      const src = document.createElement('canvas');
+      src.width = c.w; src.height = c.h;
+      src.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(c.rgba), c.w, c.h), 0, 0);
+      const dst = document.createElement('canvas');
+      dst.width = Math.round(c.w * s); dst.height = Math.round(c.h * s);
+      const g = dst.getContext('2d');
+      g.imageSmoothingEnabled = false;
+      g.drawImage(src, 0, 0, dst.width, dst.height);
+      images.set(key, 'url(' + dst.toDataURL() + ') ' + Math.round(c.hx * s) + ' ' + Math.round(c.hy * s) + ', default');
+    }
+    return images.get(key);
+  };
+  return () => {
+    const g = runtime.cursorGen();
+    const s = cssScale();
+    if (g === gen && s === scale) return;
+    gen = g; scale = s;
+    look = runtime.cursor();
+    canvas.style.cursor = css(look);
+  };
 }
 
 function bindInput(canvas, runtime, frameSize) {
@@ -297,6 +334,8 @@ function bindInput(canvas, runtime, frameSize) {
   canvas.addEventListener('pointerup', (e) => {
     if (e.button === 0 || e.button === 2) runtime.input(INPUT.UP, ...pos(e), e.button === 2 ? 1 : 0);
   });
+  // a pointer the browser takes over (touch gesture, lost capture) releases its button
+  canvas.addEventListener('pointercancel', (e) => runtime.input(INPUT.UP, ...pos(e), 0));
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     runtime.input(INPUT.WHEEL, ...pos(e), e.deltaY < 0 ? 120 : -120);

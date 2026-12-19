@@ -104,6 +104,12 @@ pub struct User {
     pub capture: u32,
     pub cursor: (i32, i32),
     pub cursor_handle: u32,
+    /// ShowCursor's display counter: the cursor shows while it is >= 0
+    pub cursor_show: i32,
+    /// cursors made with CreateCursor, by handle
+    pub cursor_images: HashMap<u32, CursorImage>,
+    /// bumped whenever the cursor's look may have changed (the embedding polls it)
+    pub cursor_gen: u32,
     pub keys: Vec<bool>,
     pub reg_messages: HashMap<String, u32>,
     pub quit: Option<u32>,
@@ -114,7 +120,7 @@ pub struct User {
 
 impl User {
     pub fn new() -> User {
-        User { keys: vec![false; 256], ..Default::default() }
+        User { keys: vec![false; 256], cursor_handle: CURSOR_ARROW, ..Default::default() }
     }
     pub fn main_window(&self) -> Option<&Window> {
         self.windows.values().find(|w| w.parent == 0 && w.visible).or_else(|| self.windows.values().find(|w| w.parent == 0))
@@ -227,6 +233,8 @@ pub fn input(e: &mut Emu, ev: Input) {
                 }
             }
             let w = mk(&e.user);
+            // as on Windows, the window first gets to choose the cursor
+            post(e, hwnd, WM_SETCURSOR, hwnd, HTCLIENT | (WM_MOUSEMOVE << 16));
             post(e, hwnd, WM_MOUSEMOVE, w, lparam_xy(x, y));
         }
         Input::Button { right, down, x, y } => {
@@ -318,7 +326,7 @@ pub async fn send_message(hwnd: u32, msg: u32, w: u32, l: u32) -> u32 {
     call_guest(proc_, vec![hwnd, msg, w, l]).await
 }
 
-pub fn def_window_proc(e: &mut Emu, hwnd: u32, msg: u32, _w: u32, _l: u32) -> u32 {
+pub fn def_window_proc(e: &mut Emu, hwnd: u32, msg: u32, _w: u32, l: u32) -> u32 {
     match msg {
         WM_NCCREATE => 1,
         WM_ERASEBKGND => 1,
@@ -331,6 +339,16 @@ pub fn def_window_proc(e: &mut Emu, hwnd: u32, msg: u32, _w: u32, _l: u32) -> u3
         WM_CLOSE => {
             // DestroyWindow semantics are approximated: post WM_DESTROY
             post(e, hwnd, WM_DESTROY, 0, 0);
+            0
+        }
+        // the client area shows the window class's cursor (none: unchanged)
+        WM_SETCURSOR => {
+            if l & 0xFFFF == HTCLIENT {
+                let class = e.user.windows.get(&hwnd).map(|w| e.user.class_key(&w.class));
+                if let Some(c) = class.and_then(|k| e.user.classes.get(&k)).map(|c| c.cursor).filter(|&c| c != 0) {
+                    set_cursor(e, c);
+                }
+            }
             0
         }
         _ => 0,
@@ -783,14 +801,24 @@ pub fn register(r: &mut Registry) {
     r.sync(U, "LoadIconA", 2, |_, a| Ret::V(0x0003_0000 + (a.get(1) & 0xFFFF)));
     r.sync(U, "LoadCursorA", 2, |_, a| Ret::V(0x0004_0000 + (a.get(1) & 0xFFFF)));
     r.sync(U, "LoadImageA", 6, |_, _| Ret::V(0x0005_0001));
-    r.sync(U, "CreateCursor", 7, |_, _| Ret::V(0x0004_1000));
-    r.sync(U, "DestroyCursor", 1, |_, _| Ret::V(1));
-    r.sync(U, "SetCursor", 1, |e, a| {
-        let old = e.user.cursor_handle;
-        e.user.cursor_handle = a.get(0);
-        Ret::V(old)
+    r.sync(U, "CreateCursor", 7, |e, a| {
+        let (w, h) = (a.get(3), a.get(4));
+        if w == 0 || h == 0 || w > 256 || h > 256 {
+            return Ret::V(0);
+        }
+        let rgba = cursor_from_planes(e, w, h, a.get(5), a.get(6));
+        let handle = CURSOR_CREATED + e.user.cursor_images.len() as u32;
+        e.user.cursor_images.insert(handle, CursorImage { w, h, hx: a.get(1).min(w - 1), hy: a.get(2).min(h - 1), rgba });
+        Ret::V(handle)
     });
-    r.sync(U, "ShowCursor", 1, |_, a| Ret::V(if a.get(0) != 0 { 1 } else { u32::MAX }));
+    r.sync(U, "DestroyCursor", 1, |_, _| Ret::V(1));
+    r.sync(U, "SetCursor", 1, |e, a| Ret::V(set_cursor(e, a.get(0))));
+    r.sync(U, "GetCursor", 0, |e, _| Ret::V(e.user.cursor_handle));
+    r.sync(U, "ShowCursor", 1, |e, a| {
+        e.user.cursor_show += if a.get(0) != 0 { 1 } else { -1 };
+        e.user.cursor_gen = e.user.cursor_gen.wrapping_add(1);
+        Ret::V(e.user.cursor_show as u32)
+    });
     r.sync(U, "GetCursorPos", 1, |e, a| {
         let (x, y) = e.user.cursor;
         let (wx, wy, _, _) = e.user.main_window().map_or((0, 0, 0, 0), |w| (w.x, w.y, w.w, w.h));
@@ -1075,4 +1103,88 @@ async fn set_window_pos(a: Args) -> Ret {
     }
     with(|e| e.heap.free(wp));
     Ret::V(1)
+}
+
+// ---------------------------------------------------------------- cursor ---
+
+/// Handles of system cursors: LoadCursor(NULL, IDC_x) = CURSOR_BASE + IDC_x.
+const CURSOR_BASE: u32 = 0x0004_0000;
+const CURSOR_ARROW: u32 = CURSOR_BASE + 32512;
+/// CreateCursor handles start here.
+const CURSOR_CREATED: u32 = 0x0004_1000;
+const HTCLIENT: u32 = 1;
+
+/// A cursor made with CreateCursor: w x h RGBA pixels, hot spot (hx, hy).
+#[derive(Clone, Debug)]
+pub struct CursorImage {
+    pub w: u32,
+    pub h: u32,
+    pub hx: u32,
+    pub hy: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// What the embedding should show as the pointer: a CSS cursor keyword
+/// ("none" when the game hides it or draws its own), or a created cursor's image.
+pub enum CursorLook<'a> {
+    Css(&'static str),
+    Image(u32, &'a CursorImage),
+}
+
+pub fn cursor_look(u: &User) -> CursorLook<'_> {
+    if u.cursor_show < 0 || u.cursor_handle == 0 {
+        return CursorLook::Css("none");
+    }
+    if let Some(img) = u.cursor_images.get(&u.cursor_handle) {
+        return CursorLook::Image(u.cursor_handle, img);
+    }
+    CursorLook::Css(match u.cursor_handle.wrapping_sub(CURSOR_BASE) {
+        32513 => "text",               // IDC_IBEAM
+        32514 => "wait",               // IDC_WAIT
+        32515 => "crosshair",          // IDC_CROSS
+        32516 => "n-resize",           // IDC_UPARROW
+        32642 => "nwse-resize",        // IDC_SIZENWSE
+        32643 => "nesw-resize",        // IDC_SIZENESW
+        32644 => "ew-resize",          // IDC_SIZEWE
+        32645 => "ns-resize",          // IDC_SIZENS
+        32646 => "move",               // IDC_SIZEALL
+        32648 => "not-allowed",        // IDC_NO
+        32649 => "pointer",            // IDC_HAND
+        32650 => "progress",           // IDC_APPSTARTING
+        32651 => "help",               // IDC_HELP
+        _ => "default",
+    })
+}
+
+fn set_cursor(e: &mut Emu, h: u32) -> u32 {
+    let old = e.user.cursor_handle;
+    if old != h {
+        e.user.cursor_handle = h;
+        e.user.cursor_gen = e.user.cursor_gen.wrapping_add(1);
+    }
+    old
+}
+
+/// CreateCursor's monochrome planes (rows padded to 16 bits) as RGBA: AND 1 /
+/// XOR 0 is transparent, XOR 1 white, AND 0 / XOR 0 black; inverting pixels
+/// (AND 1 / XOR 1) have no CSS equivalent and show black.
+fn cursor_from_planes(e: &Emu, w: u32, h: u32, and: u32, xor: u32) -> Vec<u8> {
+    let stride = w.div_ceil(16) * 2;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let byte = y * stride + x / 8;
+            let bit = 0x80 >> (x % 8);
+            let a = e.g.u8(and + byte) & bit != 0;
+            let xo = e.g.u8(xor + byte) & bit != 0;
+            let o = ((y * w + x) * 4) as usize;
+            let (v, alpha) = match (a, xo) {
+                (true, false) => (0, 0),
+                (false, true) => (255, 255),
+                _ => (0, 255),
+            };
+            rgba[o..o + 4].copy_from_slice(&[v, v, v, alpha]);
+        }
+    }
+    rgba
 }
