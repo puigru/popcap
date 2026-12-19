@@ -1,10 +1,10 @@
 //! jitdump: what does the recompiler make of one guest function?
 //!
-//!   jitdump FILE.exe|FILE.dll ADDR [--wat] [--noinline]
+//!   jitdump FILE.exe|FILE.dll ADDR [--wat] [--ir[=BLOCK]] [--noinline]
 //!
 //! Maps the image at its preferred base, compiles the function at ADDR with
 //! tier 1 and prints guest instructions, blocks, wasm size and (with --wat)
-//! the wasm text.
+//! the wasm text, (with --ir) the optimized IR of every block or of one.
 use x86jit::{CodeSource, Options};
 
 fn u16le(d: &[u8], o: usize) -> usize {
@@ -74,6 +74,18 @@ fn main() {
             println!("{addr:#x}: {} blocks, {insns} guest instructions, {ir} IR instructions, {} wasm bytes ({:.1} per guest instruction)", f.blocks.len(), wasm.len(), wasm.len() as f64 / insns.max(1) as f64);
             if args.iter().any(|a| a == "--wat") {
                 println!("{}", wasmprinter::print_bytes(&wasm).expect("print wasm"));
+            }
+            if let Some(sel) = args.iter().find_map(|a| a.strip_prefix("--ir")) {
+                let only = sel.strip_prefix('=').map(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16).expect("hex block address"));
+                for (a, b) in &f.blocks {
+                    if only.is_some_and(|o| o != *a) {
+                        continue;
+                    }
+                    println!("block {a:#x} ({} guest instructions, {} IR) -> {:?}", b.guest_insns, b.insts.len(), b.term);
+                    for i in &b.insts {
+                        println!("    {i:?}");
+                    }
+                }
             }
         }
         Err(e) => println!("{addr:#x}: {e}"),
