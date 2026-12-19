@@ -129,10 +129,6 @@ pub fn load(e: &mut Emu, data: &[u8], name: &str, path: &str) -> Result<Loaded, 
             }
             p += block;
         }
-        // the loader records the actual base in the mapped header; packers
-        // that relocate their unpacked image read it from there
-        let nt_mem = base + nt as u32;
-        e.g.w32(nt_mem + 24 + 28, base);
     }
     let mut m = Module {
         name: name.to_string(),
