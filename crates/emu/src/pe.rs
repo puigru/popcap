@@ -106,7 +106,9 @@ pub fn load(e: &mut Emu, data: &[u8], name: &str, path: &str) -> Result<Loaded, 
     let delta = base.wrapping_sub(pref_base);
     if delta != 0 {
         let (rva, size) = dir(5);
-        if rva == 0 {
+        // Like Windows, refuse only images marked IMAGE_FILE_RELOCS_STRIPPED;
+        // others without a .reloc (resource-only DLLs) load unfixed.
+        if rva == 0 && characteristics & 1 != 0 {
             return Err(format!("{name}: cannot load at {pref_base:#x} and has no relocations"));
         }
         let mut p = 0;
