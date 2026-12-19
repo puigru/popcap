@@ -122,8 +122,21 @@ if (opt.unpaced) {
 }
 if (opt.fps) {
   let last = 0;
-  setInterval(() => { console.log(((performance.now() - t0) / 1000).toFixed(2).padStart(7), 'fps', frames - last); last = frames; }, 1000).unref();
+  setInterval(() => { console.log(((performance.now() - t0) / 1000).toFixed(2).padStart(7), 'fps', frames - last, 'busy', (100 * (loads.at(-1) ?? 0)).toFixed(0) + '%'); last = frames; }, 1000).unref();
 }
+// load: the share of each second spent running (the rest waits for the
+// display refresh or game timers). A game keeps native speed while < 100%.
+const loads = [];
+let eluPrev = performance.eventLoopUtilization();
+const framesPerSecond = [];
+let framesPrev = 0;
+setInterval(() => {
+  const now = performance.eventLoopUtilization();
+  loads.push(performance.eventLoopUtilization(now, eluPrev).utilization);
+  eluPrev = now;
+  framesPerSecond.push(frames - framesPrev);
+  framesPrev = frames;
+}, 1000).unref();
 // scripted input: --clicks=t,x,y[,hold];...  (seconds since start, game coordinates, hold in ms)
 for (const step of (opt.clicks ?? '').split(';').filter(Boolean)) {
   const [t, x, y, hold = 100] = step.split(',').map(Number);
@@ -163,6 +176,9 @@ if (opt.sample) {
 function finish() {
   clearTimeout(timer);
   console.log('frames presented:', frames);
+  const tail = (a) => a.slice(-Math.min(10, a.length));
+  const mean = (a) => a.reduce((s, v) => s + v, 0) / Math.max(1, a.length);
+  console.log('load: busy ' + (100 * mean(tail(loads))).toFixed(0) + '% (peak ' + (100 * Math.max(0, ...tail(loads))).toFixed(0) + '%), ' + mean(tail(framesPerSecond)).toFixed(0) + ' fps over the last ' + tail(loads).length + ' s');
   if (opt.frames && lastPresent && lastDumped !== lastPresent.n) dumpFrame(lastPresent);
   if (opt.wav) writeWav(opt.wav);
   if (tier2) console.log('tier 2 cache hits:', cacheHits);
