@@ -41,6 +41,8 @@ pub enum Obj {
     Pen(u32),
     Font(i32),
     Palette(Vec<u32>),
+    /// regions are kept as their bounding rectangle (l, t, r, b)
+    Region([i32; 4]),
 }
 
 #[derive(Default, Clone)]
@@ -693,6 +695,8 @@ pub fn register(r: &mut Registry) {
     r.sync(G, "SelectObject", 2, |e, a| {
         let (hdc, h) = (a.get(0), a.get(1));
         let kind = match e.gdi.objs.get(&h) {
+            // selecting a region sets the clip region: no clipping is kept
+            Some(Obj::Region(_)) => return Ret::V(2),
             Some(Obj::Bitmap(_)) => 0,
             Some(Obj::Brush(_)) => 1,
             Some(Obj::Pen(_)) => 2,
@@ -777,6 +781,92 @@ pub fn register(r: &mut Registry) {
         Ret::V(std::mem::replace(&mut d.bk_color, a.get(1)))
     });
     r.sync(G, "IntersectClipRect", 5, |_, _| Ret::V(2));
+    // ------------------------------------------- clipping and coordinates
+    // DCs keep no clip region or transform: the clip box is the whole surface
+    r.sync(G, "GetClipBox", 2, |e, a| {
+        let (w, h) = dc_canvas(e, a.get(0)).map_or((0, 0), |c| (c.w, c.h));
+        for (i, v) in [0, 0, w, h].iter().enumerate() {
+            e.g.w32(a.get(1) + 4 * i as u32, *v);
+        }
+        Ret::V(2) // SIMPLEREGION
+    });
+    r.sync(G, "GetClipRgn", 2, |_, _| Ret::V(0));
+    r.sync(G, "SelectClipRgn", 2, |_, _| Ret::V(2));
+    r.sync(G, "ExtSelectClipRgn", 3, |_, _| Ret::V(2));
+    r.sync(G, "ExcludeClipRect", 5, |_, _| Ret::V(2));
+    r.sync(G, "SaveDC", 1, |_, _| Ret::V(1));
+    r.sync(G, "RestoreDC", 2, |_, _| Ret::V(1));
+    for name in ["SetViewportOrgEx", "SetWindowOrgEx", "GetViewportOrgEx", "GetWindowOrgEx", "OffsetViewportOrgEx", "OffsetWindowOrgEx"] {
+        r.sync(G, name, if name.starts_with("Get") { 2 } else { 4 }, |e, a| {
+            // the previous origin (always 0, 0)
+            let out = if a.v.len() > 3 { a.get(3) } else { a.get(1) };
+            if out != 0 {
+                e.g.w32(out, 0);
+                e.g.w32(out + 4, 0);
+            }
+            Ret::V(1)
+        });
+    }
+    r.sync(G, "SetMapMode", 2, |_, _| Ret::V(1));
+    r.sync(G, "GetMapMode", 1, |_, _| Ret::V(1));
+    r.sync(G, "SetROP2", 2, |_, _| Ret::V(13));
+    r.sync(G, "GetROP2", 1, |_, _| Ret::V(13));
+    r.sync(G, "SetTextAlign", 2, |_, _| Ret::V(0));
+    r.sync(G, "SetBrushOrgEx", 4, |_, _| Ret::V(1));
+    r.sync(G, "CreateRectRgn", 4, |e, a| Ret::V(add_obj(e, Obj::Region([a.i(0), a.i(1), a.i(2), a.i(3)]))));
+    r.sync(G, "CreateRectRgnIndirect", 1, |e, a| {
+        let p = a.get(0);
+        let r = [e.g.u32(p) as i32, e.g.u32(p + 4) as i32, e.g.u32(p + 8) as i32, e.g.u32(p + 12) as i32];
+        Ret::V(add_obj(e, Obj::Region(r)))
+    });
+    r.sync(G, "SetRectRgn", 5, |e, a| {
+        if let Some(Obj::Region(r)) = e.gdi.objs.get_mut(&a.get(0)) {
+            *r = [a.i(1), a.i(2), a.i(3), a.i(4)];
+        }
+        Ret::V(1)
+    });
+    r.sync(G, "OffsetRgn", 3, |e, a| {
+        if let Some(Obj::Region(r)) = e.gdi.objs.get_mut(&a.get(0)) {
+            *r = [r[0] + a.i(1), r[1] + a.i(2), r[2] + a.i(1), r[3] + a.i(2)];
+        }
+        Ret::V(2)
+    });
+    r.sync(G, "GetRgnBox", 2, |e, a| {
+        let r = match e.gdi.objs.get(&a.get(0)) {
+            Some(Obj::Region(r)) => *r,
+            _ => return Ret::V(0),
+        };
+        for (i, v) in r.iter().enumerate() {
+            e.g.w32(a.get(1) + 4 * i as u32, *v as u32);
+        }
+        Ret::V(if r[0] >= r[2] || r[1] >= r[3] { 1 } else { 2 })
+    });
+    // CombineRgn(dst, a, b, mode): bounding boxes (RGN_AND intersects, others unite)
+    r.sync(G, "CombineRgn", 4, |e, a| {
+        let get = |e: &Emu, h: u32| match e.gdi.objs.get(&h) {
+            Some(Obj::Region(r)) => Some(*r),
+            _ => None,
+        };
+        let (x, y) = (get(e, a.get(1)), get(e, a.get(2)));
+        let out = match (a.get(3), x, y) {
+            (1, Some(x), Some(y)) => [x[0].max(y[0]), x[1].max(y[1]), x[2].min(y[2]), x[3].min(y[3])],
+            (5, Some(x), _) => x,
+            (4, Some(x), _) => x, // RGN_DIFF: approximated by the first region
+            (_, Some(x), Some(y)) => [x[0].min(y[0]), x[1].min(y[1]), x[2].max(y[2]), x[3].max(y[3])],
+            (_, Some(x), None) => x,
+            _ => [0; 4],
+        };
+        if let Some(Obj::Region(r)) = e.gdi.objs.get_mut(&a.get(0)) {
+            *r = out;
+        }
+        Ret::V(if out[0] >= out[2] || out[1] >= out[3] { 1 } else { 2 })
+    });
+    r.sync(G, "PtInRegion", 3, |e, a| {
+        Ret::V(match e.gdi.objs.get(&a.get(0)) {
+            Some(Obj::Region(r)) => (a.i(1) >= r[0] && a.i(1) < r[2] && a.i(2) >= r[1] && a.i(2) < r[3]) as u32,
+            _ => 0,
+        })
+    });
     r.sync(G, "SetStretchBltMode", 2, |_, _| Ret::V(1));
     r.sync(G, "GdiFlush", 0, |_, _| Ret::V(1));
     r.sync(G, "GetObjectA", 3, |e, a| get_object(e, a.get(0), a.get(1), a.get(2)));
@@ -788,6 +878,7 @@ pub fn register(r: &mut Registry) {
             Some(Obj::Palette(_)) => 5,
             Some(Obj::Font(_)) => 6,
             Some(Obj::Bitmap(_)) => 7,
+            Some(Obj::Region(_)) => 8,
             None if e.gdi.dcs.contains_key(&a.get(0)) => 3,
             None => 0,
         })
