@@ -168,7 +168,11 @@ impl Vm {
             return Some(base);
         }
         let mut cand = VM_LOW;
-        for (&b, &(s, _)) in self.regions.range(VM_LOW..) {
+        // regions that start below VM_LOW can still reach into it (a large exe image)
+        for (&b, &(s, _)) in self.regions.iter() {
+            if b as u64 + s as u64 <= cand as u64 {
+                continue;
+            }
             if b >= cand && b - cand >= size {
                 break;
             }
