@@ -890,9 +890,18 @@ fn direct_draw_create_ex(e: &mut Emu, a: &Args) -> Ret {
     Ret::V(DD_OK)
 }
 
+/// DirectDrawCreate hands out an IDirectDraw (v1): SetDisplayMode(w, h, bpp).
+fn direct_draw_create(e: &mut Emu, a: &Args) -> Ret {
+    let vt = dd1_vtable(e);
+    let o = new_object(e, vt, 16);
+    e.g.w32(a.get(1), o);
+    e.log(&format!("DirectDrawCreate -> {o:#x}"));
+    Ret::V(DD_OK)
+}
+
 pub fn register(r: &mut Registry) {
     r.sync("DDRAW.DLL", "DirectDrawCreateEx", 4, direct_draw_create_ex);
-    r.sync("DDRAW.DLL", "DirectDrawCreate", 3, direct_draw_create_ex);
+    r.sync("DDRAW.DLL", "DirectDrawCreate", 3, direct_draw_create);
     r.sync("DDRAW.DLL", "DirectDrawEnumerateA", 2, |_, _| Ret::V(DD_OK));
     r.sync("DDRAW.DLL", "DirectDrawEnumerateExA", 3, |_, _| Ret::V(DD_OK));
     crate::sound::register(r);
