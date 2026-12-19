@@ -559,7 +559,31 @@ fn surf_vtable(e: &mut Emu) -> u32 {
             ("GetDDInterface", 2, unimpl),
             ("PageLock", 2, ok),
             ("PageUnlock", 2, ok),
-            ("SetSurfaceDesc", 3, unimpl),
+            // point the surface at client memory (DDSD_LPSURFACE) with new
+            // dimensions, pitch and pixel format
+            ("SetSurfaceDesc", 3, |e, a| {
+                let d = a.get(1);
+                let flags = e.g.u32(d + 4);
+                let (h, w, pitch, bits) = (e.g.u32(d + 8), e.g.u32(d + 12), e.g.u32(d + 16), e.g.u32(d + 36));
+                let bpp = e.g.u32(d + 72 + 12) / 8;
+                let Some(s) = e.dd.surfaces.get_mut(&a.get(0)) else { return Ret::V(DDERR_INVALIDPARAMS) };
+                if flags & 0x2 != 0 {
+                    s.height = h;
+                }
+                if flags & 0x4 != 0 {
+                    s.width = w;
+                }
+                if flags & 0x1000 != 0 && (bpp == 2 || bpp == 4) {
+                    s.bpp = bpp;
+                }
+                if flags & 0x8 != 0 {
+                    s.pitch = pitch;
+                }
+                if flags & 0x800 != 0 {
+                    s.bits = bits;
+                }
+                Ret::V(DD_OK)
+            }),
             ("SetPrivateData", 5, unimpl),
             ("GetPrivateData", 4, unimpl),
             ("FreePrivateData", 2, unimpl),
