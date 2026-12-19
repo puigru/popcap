@@ -479,6 +479,8 @@ dependencies = [
  "emu",
  "iced-x86",
  "unicorn-engine",
+ "wasmparser",
+ "wasmprinter",
  "wasmtime",
  "x86jit",
 ]

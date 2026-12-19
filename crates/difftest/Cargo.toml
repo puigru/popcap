@@ -12,3 +12,5 @@ iced-x86 = { version = "1.21", default-features = false, features = ["std", "dec
 unicorn-engine = "2.1"
 wasmtime = { version = "40", default-features = false, features = ["cranelift", "runtime", "std"] }
 anyhow = "1"
+wasmprinter = "0.243"
+wasmparser = "0.243"
