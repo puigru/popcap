@@ -327,6 +327,7 @@ pub fn frame(e: &mut Emu) {
     };
     let (w, h) = (w.min(sw - x), h.min(sh - y));
     let frame = Frame { width: w, height: h, pixels: e.g.host_offset() + e.gdi.screen + (y * sw + x) * 4, pitch: sw * 4 };
+    e.dd.input_map = None;
     e.host.present(&frame);
 }
 

@@ -93,6 +93,7 @@ pub fn to_argb(bpp: u32, fmt: PixFmt, raw: u32) -> u32 {
 
 /// Guest memory of surface "obj" is current (the texture is read back if needed).
 pub fn need_cpu(e: &mut Emu, obj: u32, why: &str) {
+    crate::gfx::settle_view(e, obj);
     let Some(s) = e.dd.surfaces.get(&obj).cloned() else { return };
     if s.gpu.cpu_valid {
         return;
@@ -137,6 +138,7 @@ pub fn cpu_write(e: &mut Emu, obj: u32, why: &str) {
 /// The surface's texture is current (created and uploaded if needed); its
 /// id, or 0 when the host could not create one.
 pub fn need_gpu(e: &mut Emu, obj: u32) -> u32 {
+    crate::gfx::settle_view(e, obj);
     let Some(s) = e.dd.surfaces.get(&obj).cloned() else { return 0 };
     if s.gpu.gpu_valid && s.gpu.id != 0 {
         return s.gpu.id;

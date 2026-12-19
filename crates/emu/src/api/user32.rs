@@ -197,6 +197,23 @@ pub enum Input {
 }
 
 pub fn input(e: &mut Emu, ev: Input) {
+    // the embedding gives positions in the frame it was shown; a frame
+    // stretched onto the display maps back to display coordinates
+    let ev = match ev {
+        Input::MouseMove(x, y) => {
+            let (x, y) = crate::gfx::to_display(e, x, y);
+            Input::MouseMove(x, y)
+        }
+        Input::Button { right, down, x, y } => {
+            let (x, y) = crate::gfx::to_display(e, x, y);
+            Input::Button { right, down, x, y }
+        }
+        Input::Wheel(d, x, y) => {
+            let (x, y) = crate::gfx::to_display(e, x, y);
+            Input::Wheel(d, x, y)
+        }
+        other => other,
+    };
     // DirectInput devices see the input too
     let di = match ev {
         Input::MouseMove(x, y) => Some(crate::dinput::Event::Move(x, y)),

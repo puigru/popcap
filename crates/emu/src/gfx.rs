@@ -82,6 +82,24 @@ pub struct DirectDraw {
     pub present_buf: Vec<u8>,
     /// RGBA8 staging pixels for texture uploads and read-backs
     pub gpu_buf: Vec<u8>,
+    /// screen surfaces that show a whole frame stretched onto them, not
+    /// drawn yet (see StretchView), by destination surface
+    pub views: HashMap<u32, StretchView>,
+    /// the last frame shown is a frame of this size that covers this
+    /// rectangle of the display: input maps back to display coordinates
+    pub input_map: Option<(u32, u32, Rect)>,
+}
+
+/// A game on a widescreen desktop draws a 640x480 frame and stretches all of
+/// it onto the screen (or the screen's back buffer) every frame. On Windows
+/// the video card does that; here the host scales the frame for free when
+/// it shows it, so the stretch is remembered and only done when the game
+/// reads or draws on the destination (gpu::need_cpu and need_gpu settle it).
+#[derive(Clone, Copy, Debug)]
+pub struct StretchView {
+    pub src: u32,
+    sr: Rect,
+    dr: Rect,
 }
 
 const DDERR_VERTICALBLANKINPROGRESS: u32 = 0x8876_0219;
@@ -601,7 +619,14 @@ fn surf_vtable(e: &mut Emu) -> u32 {
                 } else if a.get(3) & 0x10 != 0 {
                     crate::gpu::need_cpu(e, a.get(0), "Lock (read only)");
                 } else {
+                    // a stretched frame not drawn yet stays: the PopCap
+                    // framework locks the screen after the stretch only to
+                    // paint the letterbox bars beside it
+                    let view = e.dd.views.remove(&a.get(0));
                     crate::gpu::cpu_write(e, a.get(0), "Lock");
+                    if let Some(v) = view {
+                        e.dd.views.insert(a.get(0), v);
+                    }
                 }
                 let Some(s) = e.dd.surfaces.get(&a.get(0)).cloned() else { return Ret::V(DDERR_INVALIDPARAMS) };
                 write_desc(e, a.get(2), &s, true);
@@ -827,6 +852,7 @@ fn surf_release(e: &mut Emu, a: &Args) -> Ret {
         None => None,
     };
     if let Some((bits, back)) = free {
+        e.dd.views.retain(|d, v| *d != o && *d != back && v.src != o);
         if let Some(s) = e.dd.surfaces.remove(&o) {
             crate::gpu::release(e, s.gpu);
         }
@@ -844,8 +870,8 @@ fn surf_release(e: &mut Emu, a: &Args) -> Ret {
     Ret::V(1)
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Rect {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
     l: i32,
     t: i32,
     r: i32,
@@ -991,6 +1017,22 @@ fn surf_blt(e: &mut Emu, a: &Args) -> Ret {
         let (wx, wy) = window_origin(e);
         dr = Rect { l: dr.l - wx, t: dr.t - wy, r: dr.r - wx, b: dr.b - wy };
     }
+    // a whole frame stretched onto the screen: show the frame, scaled by the host
+    if flags & (0x400 | 0x8000 | 0x10000) == 0 && a.get(2) != 0 && is_screen(e, &dst) {
+        if let Some(src) = e.dd.surfaces.get(&a.get(2)).cloned() {
+            let sr = read_rect(e, a.get(3), &src);
+            let whole = sr == Rect { l: 0, t: 0, r: src.width as i32, b: src.height as i32 };
+            let stretched = sr.r - sr.l != dr.r - dr.l || sr.b - sr.t != dr.b - dr.t;
+            let inside = dr.l >= 0 && dr.t >= 0 && dr.r <= dst.width as i32 && dr.b <= dst.height as i32 && dr.r > dr.l && dr.b > dr.t;
+            if whole && stretched && inside && !is_screen(e, &src) {
+                e.dd.views.insert(dst.obj, StretchView { src: src.obj, sr, dr });
+                if dst.primary {
+                    present(e, dst.obj);
+                }
+                return Ret::V(DD_OK);
+            }
+        }
+    }
     // a frame rendered on the GPU copied to the screen: show the texture
     if dst.primary && flags & (0x400 | 0x8000 | 0x10000) == 0 {
         if let Some(src) = e.dd.surfaces.get(&a.get(2)).cloned() {
@@ -1058,6 +1100,14 @@ fn surf_blt_fast(e: &mut Emu, a: &Args) -> Ret {
 fn surf_flip(e: &mut Emu, a: &Args) -> Ret {
     let Some(front) = e.dd.surfaces.get(&a.get(0)).cloned() else { return Ret::V(DDERR_INVALIDPARAMS) };
     if front.back != 0 {
+        // a stretched frame not drawn yet moves with the pixels
+        let (fv, bv) = (e.dd.views.remove(&front.obj), e.dd.views.remove(&front.back));
+        if let Some(v) = bv {
+            e.dd.views.insert(front.obj, v);
+        }
+        if let Some(v) = fv {
+            e.dd.views.insert(front.back, v);
+        }
         // swap the pixel buffers of front and back
         let (back_bits, back_gpu) = (e.dd.surfaces[&front.back].bits, e.dd.surfaces[&front.back].gpu);
         let b = e.dd.surfaces.get_mut(&front.back).unwrap();
@@ -1076,8 +1126,50 @@ fn window_origin(e: &Emu) -> (i32, i32) {
     }
 }
 
+/// The primary surface or the back buffer of its flipping chain.
+fn is_screen(e: &Emu, s: &Surface) -> bool {
+    s.primary || e.dd.surfaces.values().any(|p| p.primary && p.back == s.obj)
+}
+
+/// Draw a stretched frame that was only remembered (see StretchView) onto
+/// its screen surface, before anything reads or draws on that surface.
+pub(crate) fn settle_view(e: &mut Emu, obj: u32) {
+    let Some(v) = e.dd.views.remove(&obj) else { return };
+    if e.trace_api.contains("bltrect") {
+        e.log(&format!("settle view on {obj:#x}"));
+    }
+    let (Some(dst), Some(src)) = (e.dd.surfaces.get(&obj).cloned(), e.dd.surfaces.get(&v.src).cloned()) else { return };
+    if !blt_gpu(e, &dst, v.dr, &src, v.sr, None) {
+        crate::gpu::need_cpu(e, src.obj, "stretched frame");
+        crate::gpu::cpu_write(e, dst.obj, "stretched frame");
+        blit(e, &dst, v.dr, &src, v.sr, None);
+    }
+}
+
+/// Map input from the last frame shown to display coordinates.
+pub fn to_display(e: &Emu, x: i32, y: i32) -> (i32, i32) {
+    match e.dd.input_map {
+        Some((w, h, r)) if w > 0 && h > 0 => (r.l + x * (r.r - r.l) / w as i32, r.t + y * (r.b - r.t) / h as i32),
+        _ => (x, y),
+    }
+}
+
 /// Hand the visible part of the primary surface to the host.
 pub(crate) fn present(e: &mut Emu, primary: u32) {
+    // a stretched frame: show the frame itself
+    if let Some(v) = e.dd.views.get(&primary).copied() {
+        if let Some(src) = e.dd.surfaces.get(&v.src).cloned() {
+            let (x, y, w, h) = (v.sr.l as u32, v.sr.t as u32, (v.sr.r - v.sr.l) as u32, (v.sr.b - v.sr.t) as u32);
+            if src.gpu.cpu_valid {
+                present_pixels(e, &src, x, y, w, h);
+            } else {
+                present_texture(e, src.gpu.id, x, y, w, h);
+            }
+            e.dd.input_map = Some((w, h, v.dr));
+            return;
+        }
+        e.dd.views.remove(&primary);
+    }
     let Some(s) = e.dd.surfaces.get(&primary).cloned() else { return };
     let (w, h) = match e.user.windows.get(&e.dd.hwnd).or_else(|| e.user.main_window()) {
         Some(win) if !e.dd.fullscreen => (win.w.clamp(1, s.width as i32) as u32, win.h.clamp(1, s.height as i32) as u32),
@@ -1087,6 +1179,12 @@ pub(crate) fn present(e: &mut Emu, primary: u32) {
         present_texture(e, s.gpu.id, 0, 0, w, h);
         return;
     }
+    present_pixels(e, &s, 0, 0, w, h);
+}
+
+/// Hand a region of a surface's pixels (in guest memory) to the host.
+fn present_pixels(e: &mut Emu, s: &Surface, x: u32, y0: u32, w: u32, h: u32) {
+    e.dd.input_map = None;
     e.dd.frames += 1;
     if e.trace_api.contains("fpucw") && e.dd.frames % 100 == 0 {
         let cw = e.thread().u32(x86jit::abi::FPU_CW);
@@ -1097,7 +1195,7 @@ pub(crate) fn present(e: &mut Emu, primary: u32) {
         let mut buf = std::mem::take(&mut e.dd.present_buf);
         buf.resize((w * h * 4) as usize, 0);
         for y in 0..h {
-            let row = e.g.slice(s.bits + y * s.pitch, (w * 2) as usize);
+            let row = e.g.slice(s.bits + (y0 + y) * s.pitch + x * 2, (w * 2) as usize);
             let out = &mut buf[(y * w * 4) as usize..((y + 1) * w * 4) as usize];
             for (px, o) in row.chunks_exact(2).zip(out.chunks_exact_mut(4)) {
                 let v = u16::from_le_bytes([px[0], px[1]]);
@@ -1112,7 +1210,7 @@ pub(crate) fn present(e: &mut Emu, primary: u32) {
         e.dd.present_buf = buf;
         Frame { width: w, height: h, pixels: ptr, pitch: w * 4 }
     } else {
-        Frame { width: w, height: h, pixels: e.g.host_offset() + s.bits, pitch: s.pitch }
+        Frame { width: w, height: h, pixels: e.g.host_offset() + s.bits + y0 * s.pitch + x * 4, pitch: s.pitch }
     };
     e.host.present(&frame);
     // pace the game to the display: the next host call after a present waits for a frame
@@ -1121,6 +1219,7 @@ pub(crate) fn present(e: &mut Emu, primary: u32) {
 
 /// Show a region of a host texture (a frame rendered on the GPU).
 fn present_texture(e: &mut Emu, id: u32, x: u32, y: u32, w: u32, h: u32) {
+    e.dd.input_map = None;
     e.dd.frames += 1;
     e.host.gpu_present(id, x, y, w, h);
     e.thread().frame_pending = true;
