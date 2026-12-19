@@ -108,7 +108,8 @@ pub fn load(e: &mut Emu, text: &str) {
 /// it when they exit, and treat a set marker as a crash in the previous
 /// session: they then turn off 3D and hi-res. In the browser a session ends
 /// when the tab closes, without a clean exit, so the marker is cleared when the
-/// saved registry is restored.
+/// saved registry is restored. Saved 3D test results that failed only because
+/// older runtimes had no Direct3D 9 are dropped, so the games test again.
 fn clear_crash_markers(e: &mut Emu) {
     for (k, vals) in e.registry.iter_mut() {
         if k.starts_with("hkey_current_user\\software\\popcap\\") {
@@ -117,6 +118,11 @@ fn clear_crash_markers(e: &mut Emu) {
             }
         }
     }
+    e.registry.retain(|k, vals| {
+        !(k.starts_with("hkey_current_user\\software\\popcap\\")
+            && k.ends_with("\\test3d")
+            && vals.get("failurereason").is_some_and(|(_, d)| d.starts_with(b"Direct3D 8 and 9 unavailable")))
+    });
 }
 
 fn query_value(e: &mut Emu, a: &super::Args, wide: bool) -> Ret {
