@@ -51,6 +51,8 @@ for (const [base, { e }] of groups) {
   }
   const r = spawnSync('timeout', [String(seconds + 60), 'node', path.join(root, 'web/run-node.mjs'), gameDir, e.game_exe,
     '--seconds=' + seconds, '--out=' + out, '--frames=60', ...input,
+    // --tier2=N: LLVM tier 2 as in the browser (threshold 5000 there), with a compile cache
+    ...(opt.tier2 ? ['--tier2=' + opt.tier2, '--tier2cache=' + path.join(work, 'tier2cache')] : []),
     ...(opt.trace ? ['--trace=' + opt.trace] : [])],
     { encoding: 'utf8', maxBuffer: 64 << 20 });
   const log = (r.stdout ?? '') + (r.stderr ?? '');
@@ -59,6 +61,8 @@ for (const [base, { e }] of groups) {
     process.stderr.write('== ' + base + ' (' + e.game_exe + ')\n' + keep.slice(-Number(opt.log === '1' ? 15 : opt.log)).join('\n') + '\n');
   }
   const frames = Number(/frames presented: (\d+)/.exec(log)?.[1] ?? 0);
+  // busy share of wall time over the last 10 s (100% = cannot keep up)
+  const load = /load: busy (\d+)% \(peak (\d+)%\), (\d+) fps/.exec(log);
   const stop = /STOP: (.*)|EXIT: (.*)|PANIC: (.*)|trapped: (.*)/.exec(log);
   const unimplemented = [...new Set([...log.matchAll(/unimplemented API ([\w.!:]+)/g)].map((m) => m[1]))];
   const dumps = fs.readdirSync(out).filter((f) => f.endsWith('.bgra')).sort();
@@ -71,6 +75,7 @@ for (const [base, { e }] of groups) {
   }
   const status = stop ? 'stopped' : frames === 0 ? 'no frames' : distinct < 8 ? 'blank screen' : 'runs';
   console.log(JSON.stringify({ game: e.game_dir, installer: e.installer, exe: e.game_exe, status, frames, colours: distinct,
+    busy: load ? Number(load[1]) : null, peakBusy: load ? Number(load[2]) : null, fps: load ? Number(load[3]) : null,
     stop: stop ? (stop[1] ?? stop[2] ?? stop[3] ?? stop[4]).slice(0, 300) : null, unimplemented, ms: Date.now() - t0,
     lastFrame: dumps.length ? path.join(out, dumps[dumps.length - 1]) : null }));
 }
