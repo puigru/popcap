@@ -29,8 +29,6 @@ pub const MAX_INLINE_INSNS: usize = 40;
 /// At most this many call sites are inlined per function (code size).
 pub const MAX_SITES: usize = 64;
 
-const ESP: u8 = 4;
-
 /// Lift "entry" if it is a small leaf: complete CFG, no calls, no indirect or
 /// table jumps, no exits, every path ends in "ret".
 fn leaf(src: &dyn CodeSource, entry: u32) -> Option<Function> {

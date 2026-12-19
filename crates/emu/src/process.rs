@@ -138,7 +138,7 @@ impl Emu {
         vm.reserve(MISC_BASE, NATIVE_BASE - MISC_BASE, 4).unwrap();
         vm.reserve(NATIVE_BASE, MISC_END - NATIVE_BASE, 0x20).unwrap();
         vm.reserve(THUNK_BASE, GUEST_SIZE - THUNK_BASE, 0x20).unwrap();
-        let mut e = Emu {
+        let e = Emu {
             g,
             vm,
             heap: Heap::default(),

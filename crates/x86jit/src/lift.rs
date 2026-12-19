@@ -673,7 +673,7 @@ pub fn lift_function(cfg: &FunctionCfg, smc: bool) -> Result<Function, String> {
         let mut b = Builder::new(std::mem::take(&mut f.types));
         let mut addr = start;
         let mut count = 0;
-        let mut end = start;
+        let mut end;
         let term = loop {
             let ins = cfg.insns[&addr];
             count += 1;

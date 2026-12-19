@@ -140,7 +140,6 @@ struct Emitter<'a> {
     flag_local: u32,
     pc: u32,
     tmp: u32,
-    tmp64: u32,
     modified: Live,
     live_in: BTreeMap<u32, Live>,
     /// labels opened inside the current block's code
@@ -179,7 +178,6 @@ impl<'a> Emitter<'a> {
         let flag_local = reg_local + 8;
         let pc = flag_local + 7;
         let tmp = pc + 1;
-        let tmp64 = tmp + 6;
         // IR values never outlive their block: number them per block and reuse
         // a slot as soon as its value is dead (linear scan per value type).
         let mut slot_of: Vec<(usize, u32)> = vec![(0, 0); nv];
@@ -232,7 +230,6 @@ impl<'a> Emitter<'a> {
         let i64_start = i32_values + max_slots[0];
         let f64_start = i64_start + 2 + max_slots[1];
         let v128_start = f64_start + max_slots[2];
-        let tmp64 = i64_start;
         let base = [i32_values, i64_start + 2, f64_start, v128_start];
         let local_of: Vec<u32> = slot_of.into_iter().map(|(t, s)| base[t] + s).collect();
         Emitter {
@@ -247,7 +244,6 @@ impl<'a> Emitter<'a> {
             flag_local,
             pc,
             tmp,
-            tmp64,
             modified,
             live_in,
             extra: 0,
