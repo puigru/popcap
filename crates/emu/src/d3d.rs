@@ -12,6 +12,8 @@ use crate::api::{call_guest, ApiDef, ApiFn, Args, Conv, Ret};
 use crate::gfx::{new_object, vtable_in, PixFmt, Surface};
 use crate::process::{with, Emu};
 
+mod fast;
+
 const D3D_OK: u32 = 0;
 const E_NOINTERFACE: u32 = 0x8000_4002;
 const DDERR_INVALIDPARAMS: u32 = 0x8007_0057;
@@ -75,6 +77,10 @@ pub struct D3d {
     pub zdata: HashMap<u32, Vec<f32>>,
     /// IDirect3D7 object -> the IDirectDraw7 it came from
     pub d3d_of: HashMap<u32, u32>,
+    /// last --trace=d3dstats report
+    pub stats_at: f64,
+    /// states already reported by --trace=d3dpath
+    pub logged: std::collections::HashSet<String>,
 }
 
 const IDENTITY: [f32; 16] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
@@ -466,7 +472,64 @@ fn draw(e: &mut Emu, devobj: u32, kind: u32, verts: &[Vtx], tris: &[[usize; 3]])
             t.as_ref().map(|s| Tex { mem: e.g.slice(s.bits, (s.pitch * s.height) as usize), w: s.width, h: s.height, pitch: s.pitch, bpp: s.bpp, fmt: s.fmt, key: s.ck_src })
         })
         .collect();
-    let tgt = Target { mem: e.g.slice_mut(rt.bits, (rt.pitch * rt.height) as usize), w: rt.width, h: rt.height, pitch: rt.pitch, bpp: rt.bpp, fmt: rt.fmt };
+    let mut tgt = Target { mem: e.g.slice_mut(rt.bits, (rt.pitch * rt.height) as usize), w: rt.width, h: rt.height, pitch: rt.pitch, bpp: rt.bpp, fmt: rt.fmt };
+    let fast_ok = !e.trace_api.contains("d3dgeneral");
+    let fast = raster(&dev, verts, tris, &tex_views, &mut tgt, &mut zdata, fast_ok);
+    drop(tex_views);
+    if let Some((o, _, v)) = zdata {
+        e.d3d.zdata.insert(o, v);
+    }
+    // --trace=d3dstats: pixels per second through the fast path
+    if e.trace_api.contains("d3dstats") {
+        let now = e.host.now_ms();
+        if now - e.d3d.stats_at >= 1000.0 {
+            let (a, o, l) = fast::PIXELS.with(|p| p.replace((0, 0, 0)));
+            e.log(&format!("d3d: {:.1} M aligned, {:.1} M transformed ({:.1} M bilinear) pixels/s", a as f64 / 1e6, o as f64 / 1e6, l as f64 / 1e6));
+            e.d3d.stats_at = now;
+        }
+    }
+    // --trace=d3dpath: each distinct state that takes the general rasterizer
+    if e.trace_api.contains("d3dverts") && e.d3d.logged.len() < 40 {
+        let s: Vec<String> = verts.iter().take(4).map(|v| format!("({} {} | {} {})", v.x, v.y, v.uv[0][0], v.uv[0][1])).collect();
+        let tex = texs.first().and_then(|t| t.as_ref()).map(|t| (t.width, t.height));
+        let key = format!("verts {:?} {}", tex, s.join(" "));
+        if e.d3d.logged.insert(key.clone()) {
+            e.log(&key);
+        }
+    }
+    if !fast && e.trace_api.contains("d3dpath") {
+        let st = &dev.tss[0];
+        let key = format!(
+            "general path: rhw {:?} z {} spec {} blend {} {}/{} stage0 op {} {} {} alpha {} {} {} addr {} {} {} stage1 op {} tex {:?} target {}bpp {:?}",
+            verts.first().map(|v| v.rhw),
+            dev.rs[RS_ZENABLE as usize],
+            dev.rs[RS_SPECULARENABLE as usize],
+            dev.rs[RS_ALPHABLENDENABLE as usize],
+            dev.rs[RS_SRCBLEND as usize],
+            dev.rs[RS_DESTBLEND as usize],
+            st[TSS_COLOROP],
+            st[TSS_COLORARG1],
+            st[TSS_COLORARG2],
+            st[TSS_ALPHAOP],
+            st[TSS_ALPHAARG1],
+            st[TSS_ALPHAARG2],
+            st[TSS_ADDRESS],
+            st[TSS_ADDRESSU],
+            st[TSS_ADDRESSV],
+            dev.tss[1][TSS_COLOROP],
+            texs.first().and_then(|t| t.as_ref()).map(|t| (t.width, t.height, t.bpp, t.fmt)),
+            rt.bpp,
+            rt.fmt
+        );
+        if e.d3d.logged.insert(key.clone()) {
+            e.log(&key);
+        }
+    }
+}
+
+/// Rasterize triangles into "tgt" (the fast path when the state allows it).
+/// Returns whether the fast path drew them.
+fn raster(dev: &Device, verts: &[Vtx], tris: &[[usize; 3]], tex_views: &[Option<Tex>], tgt: &mut Target, zdata: &mut Option<(u32, u32, Vec<f32>)>, fast_ok: bool) -> bool {
     let rs = &dev.rs;
     let tf = argb(rs[RS_TEXTUREFACTOR as usize]);
     let cull = rs[RS_CULLMODE as usize];
@@ -481,6 +544,9 @@ fn draw(e: &mut Emu, devobj: u32, kind: u32, verts: &[Vtx], tris: &[[usize; 3]])
     let (zfunc, zwrite) = (rs[RS_ZFUNC as usize], rs[RS_ZWRITEENABLE as usize] != 0);
     let [vx, vy, vw, vh, _, _] = dev.vp;
     let clip = (vx.max(0.0), vy.max(0.0), (vx + vw).min(tgt.w as f32), (vy + vh).min(tgt.h as f32));
+    if fast_ok && zdata.is_none() && fast::draw(dev, verts, tris, tex_views.first().and_then(|t| t.as_ref()), tgt, clip, keyed) {
+        return true;
+    }
     for t in tris {
         let (a, b, c) = (&verts[t[0]], &verts[t[1]], &verts[t[2]]);
         if a.rhw <= 0.0 || b.rhw <= 0.0 || c.rhw <= 0.0 {
@@ -507,6 +573,8 @@ fn draw(e: &mut Emu, devobj: u32, kind: u32, verts: &[Vtx], tris: &[[usize; 3]])
         // per-vertex attributes premultiplied by 1/w
         let pv = |v: &Vtx| v.rhw;
         let (wa, wb, wc) = (pv(a), pv(b), pv(c));
+        // one 1/w for the whole triangle: the weights are already affine
+        let affine = wa == wb && wa == wc;
         for y in y0..=y1 {
             let fy = y as f32;
             for x in x0..=x1 {
@@ -519,7 +587,7 @@ fn draw(e: &mut Emu, devobj: u32, kind: u32, verts: &[Vtx], tris: &[[usize; 3]])
                 }
                 let (l0, l1, l2) = (e0 * inv, e1 * inv, e2 * inv);
                 let z = l0 * a.z + l1 * b.z + l2 * c.z;
-                let zi = if let Some((_, zw, ref zd)) = zdata {
+                let zi = if let Some((_, zw, zd)) = zdata.as_ref() {
                     let i = (y as u32 * zw + x as u32) as usize;
                     if i >= zd.len() || !cmp(zfunc, z, zd[i]) {
                         continue;
@@ -530,7 +598,7 @@ fn draw(e: &mut Emu, devobj: u32, kind: u32, verts: &[Vtx], tris: &[[usize; 3]])
                 };
                 // perspective-correct weights
                 let q = l0 * wa + l1 * wb + l2 * wc;
-                let (p0, p1, p2) = if q != 0.0 { (l0 * wa / q, l1 * wb / q, l2 * wc / q) } else { (l0, l1, l2) };
+                let (p0, p1, p2) = if q != 0.0 && !affine { (l0 * wa / q, l1 * wb / q, l2 * wc / q) } else { (l0, l1, l2) };
                 let lerp4 = |ua: [f32; 4], ub: [f32; 4], uc: [f32; 4]| [0, 1, 2, 3].map(|i| p0 * ua[i] + p1 * ub[i] + p2 * uc[i]);
                 let diffuse = if flat { a.diffuse } else { lerp4(a.diffuse, b.diffuse, c.diffuse) };
                 let spec = if flat { a.specular } else { lerp4(a.specular, b.specular, c.specular) };
@@ -598,10 +666,7 @@ fn draw(e: &mut Emu, devobj: u32, kind: u32, verts: &[Vtx], tris: &[[usize; 3]])
             }
         }
     }
-    drop(tex_views);
-    if let Some((o, _, v)) = zdata {
-        e.d3d.zdata.insert(o, v);
-    }
+    false
 }
 
 fn draw_points_lines(e: &mut Emu, _dev: &Device, rt: &Surface, kind: u32, verts: &[Vtx]) {
