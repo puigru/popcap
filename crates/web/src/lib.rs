@@ -228,11 +228,13 @@ fn schedule(delay: f64) {
     if pending {
         return;
     }
-    if delay <= 0.0 && perf_now() - glue(|g| g.last_macrotask) < 8.0 {
+    if delay <= 0.0 && perf_now() - glue(|g| g.last_macrotask) < 50.0 {
         // Thread switches are frequent (Sleep(0), short waits, slice ends):
         // setTimeout(0) would add >= 1 ms (4 ms in browsers) of idle each time.
-        // A stream of messages would starve timers and rendering, though, so
-        // at least every 8 ms one wake-up goes through setTimeout.
+        // Rendering, input and the audio timer run between message tasks;
+        // timers could starve in a stream of messages, so every 50 ms one
+        // wake-up goes through setTimeout (every 8 ms cost PvZ 12% of its
+        // loading time).
         let port = glue(|g| g.wake_port.clone());
         if let Ok(post) = Reflect::get(&port, &"postMessage".into()).and_then(|p| p.dyn_into::<Function>()) {
             if post.call1(&port, &JsValue::NULL).is_ok() {
