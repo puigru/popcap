@@ -106,12 +106,17 @@ pub fn load(e: &mut Emu, text: &str) {
 fn query_value(e: &mut Emu, a: &super::Args, wide: bool) -> Ret {
     let Some(k) = key_path(e, a.get(0)) else { return Ret::V(6) };
     let name = s(e, a.get(1), wide);
-    let Some((ty, data)) = e.registry.get(&k.to_lowercase()).and_then(|v| v.get(&name.to_lowercase())).cloned() else {
+    let found = e.registry.get(&k.to_lowercase()).and_then(|v| v.get(&name.to_lowercase())).cloned();
+    if e.trace_api.contains("regv") {
+        e.log(&format!("RegQueryValueEx({k}\\{name}) -> {:?}", found.as_ref().map(|(t, d)| (t, d.len()))));
+    }
+    let Some((ty, data)) = found else {
         return Ret::V(ERROR_FILE_NOT_FOUND);
     };
     let data = if wide && is_string(ty) { to_wide(&data) } else { data };
-    if a.get(2) != 0 {
-        e.g.w32(a.get(2), ty);
+    // RegQueryValueEx(key, name, reserved, lpType, lpData, lpcbData)
+    if a.get(3) != 0 {
+        e.g.w32(a.get(3), ty);
     }
     let (buf, size_p) = (a.get(4), a.get(5));
     if size_p != 0 {
