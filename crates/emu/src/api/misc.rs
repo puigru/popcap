@@ -74,8 +74,6 @@ pub fn register(r: &mut Registry) {
     r.sync(ws, "__WSAFDIsSet", 2, |_, _| Ret::V(0));
     let acm = "MSACM32.DLL";
     r.sync(acm, "acmStreamSize", 4, |_, _| Ret::V(0x2B)); // MMSYSERR_NOTSUPPORTED-ish
-    let ver = "VERSION.DLL";
-    r.sync(ver, "GetFileVersionInfoSizeA", 2, |_, _| Ret::V(0));
     let acm = "MSACM32.DLL";
     for (name, n) in [("acmStreamOpen", 8), ("acmStreamClose", 2), ("acmStreamPrepareHeader", 3), ("acmStreamUnprepareHeader", 3), ("acmStreamConvert", 3)] {
         r.sync(acm, name, n, |_, _| Ret::V(512)); // ACMERR_NOTPOSSIBLE

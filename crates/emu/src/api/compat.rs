@@ -728,14 +728,6 @@ fn register_more(r: &mut Registry) {
         Ret::V(1)
     });
     // no version resources are reported (callers fall back to defaults)
-    r.sync("VERSION.DLL", "GetFileVersionInfoSizeW", 2, |e, _| {
-        set_last_error(e, 1813); // ERROR_RESOURCE_TYPE_NOT_FOUND
-        Ret::V(0)
-    });
-    r.sync("VERSION.DLL", "GetFileVersionInfoA", 4, |_, _| Ret::V(0));
-    r.sync("VERSION.DLL", "GetFileVersionInfoW", 4, |_, _| Ret::V(0));
-    r.sync("VERSION.DLL", "VerQueryValueA", 4, |_, _| Ret::V(0));
-    r.sync("VERSION.DLL", "VerQueryValueW", 4, |_, _| Ret::V(0));
     // -------------------------------------------------------- OLE / automation
     r.sync("OLE32.DLL", "RegisterDragDrop", 2, |_, _| Ret::V(0));
     r.sync("OLE32.DLL", "RevokeDragDrop", 1, |_, _| Ret::V(0));

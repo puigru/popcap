@@ -11,6 +11,7 @@ pub mod misc;
 pub mod printf;
 pub mod stdio;
 pub mod user32;
+pub mod version;
 pub mod wide;
 pub mod winmm;
 
@@ -143,6 +144,7 @@ fn registry() -> &'static Registry {
         crt::register(&mut r);
         stdio::register(&mut r);
         compat::register(&mut r);
+        version::register(&mut r);
         wide::register(&mut r);
         crate::gfx::register(&mut r);
         r
