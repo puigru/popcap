@@ -41,17 +41,24 @@ if (tier2 > 0) {
     if (data.ok && cacheDir) fs.writeFileSync(path.join(cacheDir, job.key + '.wasm'), data.wasm);
   });
 }
+// frame dumps: every --frames=N presents, plus the last frame at exit
+// (games that redraw only on change may present fewer than N frames)
+let lastPresent = null;
+let lastDumped = 0;
+function dumpFrame({ w, h, ptr, pitch, n }) {
+  try {
+    const mem = new Uint8Array(wasm.memory.buffer, ptr, pitch * h);
+    fs.writeFileSync(path.join(outDir, 'frame-' + String(n).padStart(5, '0') + '.bgra'), mem);
+    fs.writeFileSync(path.join(outDir, 'frame.meta'), JSON.stringify({ w, h, pitch }));
+    lastDumped = n;
+  } catch (e) { console.log('frame dump failed', e); }
+}
 rt.rt_init(suspenders, {
   log: (s) => console.log(((performance.now() - t0) / 1000).toFixed(2).padStart(7), s),
   present: (w, h, ptr, pitch) => {
     frames++;
-    if (opt.frames && frames % Number(opt.frames) === 0) {
-      try {
-      const mem = new Uint8Array(wasm.memory.buffer, ptr, pitch * h);
-      fs.writeFileSync(path.join(outDir, 'frame-' + String(frames).padStart(5, '0') + '.bgra'), mem);
-      fs.writeFileSync(path.join(outDir, 'frame.meta'), JSON.stringify({ w, h, pitch }));
-      } catch (e) { console.log('frame dump failed', e); }
-    }
+    lastPresent = { w, h, ptr, pitch, n: frames };
+    if (opt.frames && frames % Number(opt.frames) === 0) dumpFrame(lastPresent);
   },
   persist: (p, data) => { fs.writeFileSync(path.join(outDir, 'saved-' + p.replace(/[\\/:]/g, '_')), data); },
   exit: (why) => { console.log('EXIT:', why.split(String.fromCharCode(10))[0]); finish(); },
@@ -140,6 +147,7 @@ const timer = setTimeout(() => { console.log('time limit reached'); finish(); },
 function finish() {
   clearTimeout(timer);
   console.log('frames presented:', frames);
+  if (opt.frames && lastPresent && lastDumped !== lastPresent.n) dumpFrame(lastPresent);
   if (opt.wav) writeWav(opt.wav);
   if (tier2) console.log('tier 2 cache hits:', cacheHits);
   console.log(rt.rt_stats());

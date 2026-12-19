@@ -27,6 +27,8 @@ for (const [base, { e }] of groups) {
   const dir = path.join(work, base);
   const out = path.join(work, base + '-frames');
   fs.mkdirSync(out, { recursive: true });
+  // frame dumps from an earlier run would be mistaken for this one's
+  for (const f of fs.readdirSync(out)) if (f.endsWith('.bgra')) fs.rmSync(path.join(out, f));
   if (!fs.existsSync(path.join(dir, e.game_exe))) {
     execFileSync(path.join(root, 'target/release/popcap'), ['extract', path.join(installers, e.installer), dir], { stdio: 'ignore' });
   }
