@@ -149,6 +149,17 @@ for (const step of (opt.keys ?? '').split(';').filter(Boolean)) {
   }, Number(t) * 1000).unref();
 }
 const timer = setTimeout(() => { console.log('time limit reached'); finish(); }, seconds * 1000);
+// --sample=MS: histogram of thread wait states sampled every MS milliseconds
+const samples = new Map();
+if (opt.sample) {
+  setInterval(() => {
+    const lines = rt.rt_threads().split('\n');
+    const running = /running Some\((\w+)\)/.exec(lines[0])?.[1] ?? 'none';
+    const waits = lines.slice(1).filter((l) => l.includes('wait') && !l.includes('exited Some')).map((l) => l.trim().split(':')[0].replace('thread ', '') + '=' + (/wait (\w+)/.exec(l)?.[1] ?? '?'));
+    const key = 'running ' + running + ' | ' + waits.join(' ');
+    samples.set(key, (samples.get(key) ?? 0) + 1);
+  }, Number(opt.sample)).unref();
+}
 function finish() {
   clearTimeout(timer);
   console.log('frames presented:', frames);
@@ -157,6 +168,7 @@ function finish() {
   if (tier2) console.log('tier 2 cache hits:', cacheHits);
   console.log(rt.rt_stats());
   if ((opt.trace ?? '').includes('threads')) console.log(rt.rt_threads());
+  if (opt.sample) for (const [k, v] of [...samples].sort((a, b) => b[1] - a[1]).slice(0, 12)) console.log(String(v).padStart(5), k);
   if ((opt.trace ?? '').includes('blocks')) console.log(rt.rt_trace_dump(Number(opt.dump ?? 60)));
   // --memdump=HEXADDR:HEXLEN:FILE writes guest memory (e.g. an unpacked DLL image)
   if (opt.memdump) {
