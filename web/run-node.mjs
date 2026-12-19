@@ -107,6 +107,11 @@ function writeWav(file) {
 let count = 0;
 for (const f of walk(dir)) { rt.rt_add_file(path.relative(dir, f), fs.readFileSync(f)); count++; }
 console.log('added', count, 'files');
+// --restore=HOSTFILE@C:\\path[;...] preloads files the game saved earlier
+for (const spec of (opt.restore ?? '').split(';').filter(Boolean)) {
+  const [host, win] = spec.split('@');
+  rt.rt_restore_file(win, fs.readFileSync(host));
+}
 rt.rt_start(exe, opt.trace ?? '');
 // --unpaced: release vsync waits immediately (throughput benchmark)
 if (opt.unpaced) {
