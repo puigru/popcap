@@ -97,6 +97,8 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
   // modules compiled in earlier sessions (IndexedDB; position independent, so
   // installed as they are), else the LLVM worker
   const requestTier2 = async (id, addr, key, ll) => {
+    // never answer inside the runtime's call (it is still busy with this request)
+    await null;
     const hit = preloaded.get(key) ?? await getTier2(key).catch(() => undefined);
     if (hit instanceof Uint8Array && hit.length > 8) {
       counters.cached++;
