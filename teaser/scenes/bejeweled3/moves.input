@@ -1,0 +1,33 @@
+# recorded by capture.mjs --record with bejeweled3/bot.mjs (frames at 60 fps)
+f1056 move 486 162    # swap 1,3 down (score 64)
+f1058 down 486 162
+f1060 move 486 173
+f1061 move 486 183
+f1062 move 486 194
+f1063 move 486 205
+f1064 move 486 215
+f1065 move 486 226
+f1067 up 486 226
+f1371 poke 0x887f34,0xbe0,0x1ec,0x228 1 u32
+f1371 poke 0x887f34,0xbe0,0x1dc,0x228 1 u32
+f1371 poke 0x887f34,0xbe0,0x1a8,0x228 1 u32
+f1371 poke 0x887f34,0xbe0,0x1e0,0x228 2 u32
+f1371 move 486 546    # rigged board: Hypercube into the Flame Gems
+f1395 down 486 546
+f1397 move 475 546
+f1398 move 465 546
+f1399 move 454 546
+f1400 move 443 546
+f1401 move 433 546
+f1402 move 422 546
+f1404 up 422 546
+f1404 mark impact    # detonation
+f1425 move 678 98    # swap 0,6 down (score 60)
+f1427 down 678 98
+f1429 move 678 109
+f1430 move 678 119
+f1431 move 678 130
+f1432 move 678 141
+f1433 move 678 151
+f1434 move 678 162
+f1436 up 678 162

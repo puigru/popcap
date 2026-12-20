@@ -4,3 +4,4 @@ web/vendor/
 node_modules/
 *.log
 dist/
+teaser/.cache/

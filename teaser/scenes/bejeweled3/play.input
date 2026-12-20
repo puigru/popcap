@@ -1,0 +1,5 @@
+# Bejeweled 3: straight into Lightning; everything past the name prompt is
+# forced through memory (no menus, no tutorials, no hint dialogs)
+14.0 type Joel\n                              # the new-user prompt
+14.5 poke 0x887f34,0xb78,0x21c 0xffffffff     # profile: every tutorial and hint seen
+14.5 call 0x746460 ecx=0                         # the app's Lightning start routine

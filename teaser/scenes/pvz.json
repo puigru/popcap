@@ -1,0 +1,18 @@
+{
+  "title": "Plants vs. Zombies",
+  "installer": "PlantsVsZombiesSetup.exe",
+  "screen": "1024x768",
+  "timeline": "pvz/play.input",
+  "restore": {
+    "C:\\Games\\PlantsVsZombiesSetup\\userdata\\users.dat": "pvz/users.dat",
+    "C:\\Games\\PlantsVsZombiesSetup\\userdata\\user1.dat": "pvz/user1.dat"
+  },
+  "bot": "pvz/bot.mjs",
+  "botTimeline": "pvz/moves.input",
+  "botFrom": 28,
+  "botUntil": 96,
+  "clip": {
+    "start": 86,
+    "seconds": 10
+  }
+}

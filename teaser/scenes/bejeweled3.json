@@ -1,0 +1,14 @@
+{
+  "title": "Bejeweled 3",
+  "installer": "Bejeweled3Setup.exe",
+  "screen": "1024x768",
+  "timeline": "bejeweled3/play.input",
+  "bot": "bejeweled3/bot.mjs",
+  "botTimeline": "bejeweled3/moves.input",
+  "botFrom": 17.4,
+  "botUntil": 25,
+  "clip": {
+    "start": 17.6,
+    "seconds": 7.4
+  }
+}
