@@ -277,6 +277,30 @@ function finish() {
   if (hotFile && hot.size !== hotBefore) fs.writeFileSync(hotFile, JSON.stringify([...hot]));
   if (codeBundle && codeDirty) writeBundle(codeBundle, codeCache);
   console.log(rt.rt_stats());
+  // --memstat: memory a browser tab holds for the game: resident pages (taken
+  // before the scan below reads every page) and the non-zero ones
+  if (opt.memstat) {
+    const u = process.memoryUsage();
+    // Linux: the mappings holding the most resident memory
+    let top = [];
+    try {
+      let cur = null;
+      for (const line of fs.readFileSync('/proc/self/smaps', 'utf8').split('\n')) {
+        let m;
+        if (/^[0-9a-f]+-[0-9a-f]+ /.test(line)) top.push((cur = { name: line.split(/\s+/).slice(5).join(' ') || 'anonymous', size: 0, rss: 0 }));
+        else if (cur && (m = /^Size:\s+(\d+)/.exec(line))) cur.size = Number(m[1]) * 1024;
+        else if (cur && (m = /^Rss:\s+(\d+)/.exec(line))) cur.rss = Number(m[1]) * 1024;
+      }
+      top = top.sort((x, y) => y.rss - x.rss).slice(0, 4);
+    } catch {}
+    const mem = new Uint8Array(wasm.memory.buffer);
+    let used = 0;
+    for (let p = 0; p < mem.length; p += 4096) {
+      for (let i = p; i < p + 4096; i += 8) if (mem[i] | mem[i + 4]) { used += 4096; break; }
+    }
+    const mb = (n) => (n / 1048576).toFixed(0) + ' MB';
+    console.log('memstat: wasm memory ' + mb(mem.length) + ', non-zero pages ' + mb(used) + '; process resident ' + mb(u.rss) + ' (JS heap ' + mb(u.heapUsed) + '); largest mappings: ' + top.map((t) => mb(t.rss) + ' of ' + mb(t.size) + ' ' + t.name).join(', '));
+  }
   if ((opt.trace ?? '').includes('threads')) console.log(rt.rt_threads());
   if (opt.sample) for (const [k, v] of [...samples].sort((a, b) => b[1] - a[1]).slice(0, 12)) console.log(String(v).padStart(5), k);
   if ((opt.trace ?? '').includes('blocks')) console.log(rt.rt_trace_dump(Number(opt.dump ?? 60)));
