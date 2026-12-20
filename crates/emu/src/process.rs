@@ -229,7 +229,8 @@ impl Emu {
             host,
             vfs,
             code: FastMap::default(),
-            lookup_cache: vec![0u32; 2 * x86jit::wasm::LOOKUP_CACHE_ENTRIES as usize].into_boxed_slice(),
+            // empty slots hold an address no code has (a zeroed slot would send a jump to 0 to table entry 0)
+            lookup_cache: vec![u32::MAX; 2 * x86jit::wasm::LOOKUP_CACHE_ENTRIES as usize].into_boxed_slice(),
             tier_counters: vec![0u32; TIER_SLOTS].into_boxed_slice(),
             tier2_threshold: 0,
             tier2_eager: HashSet::new(),
@@ -477,7 +478,7 @@ impl Emu {
 
     /// Drop every cached lookup (after translations were removed).
     fn clear_lookup_cache(&mut self) {
-        self.lookup_cache.fill(0);
+        self.lookup_cache.fill(u32::MAX);
     }
 
     fn lookup_slow(&mut self, addr: u32) -> u32 {
@@ -495,7 +496,14 @@ impl Emu {
         match self.compile(addr) {
             Ok(i) => i,
             Err(e) => {
-                self.stop(format!("cannot compile code at {addr:#010x}: {e}"));
+                // where it came from: the return addresses on the stack
+                let bt = self.threads.get(&self.current).map(|t| (t.u32(x86jit::abi::reg_offset(5)), t.u32(x86jit::abi::reg_offset(4))));
+                let bt = bt.map(|(ebp, esp)| crate::api::backtrace(self, ebp, esp)).unwrap_or_default();
+                let bt: Vec<String> = bt.iter().map(|a| format!("{a:x}")).collect();
+                self.stop(format!("cannot compile code at {addr:#010x}: {e} (bt {})", bt.join(" ")));
+                // "dumpimage": the DLLs as they are now (packed ones unpacked)
+                self.string_cache.remove("dumped");
+                crate::api::kernel32::dump_dll_images(self);
                 self.stop_function()
             }
         }
