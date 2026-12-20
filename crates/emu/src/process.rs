@@ -15,7 +15,12 @@ use crate::vfs::Vfs;
 
 thread_local! {
     static EMU: RefCell<Option<Emu>> = const { RefCell::new(None) };
+    /// tier-2 data regions (next, end), reserved before the guest (see Emu::new)
+    static TIER2_POOL: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
 }
+
+/// Room for 4096 tier-2 modules' data and stacks (untouched until used).
+const TIER2_POOL_SIZE: u32 = 4096 * x86jit::llvm::MODULE_REGION;
 
 /// Run "f" with the emulator.  Borrows are short: never hold one across guest execution.
 pub fn with<R>(f: impl FnOnce(&mut Emu) -> R) -> R {
@@ -218,6 +223,15 @@ impl CachedCode {
 
 impl Emu {
     pub fn new(host: Box<dyn Host>, vfs: Vfs) -> Emu {
+        // tier-2 data regions come from below the guest: JavaScriptCore reads a
+        // data segment offset (__memory_base) as signed, so they must stay under 2 GiB
+        TIER2_POOL.with(|p| {
+            if p.get().0 == 0 {
+                let pool: &'static mut [u8] = Box::leak(vec![0u8; TIER2_POOL_SIZE as usize + 16].into_boxed_slice());
+                let base = (pool.as_ptr() as usize as u32).div_ceil(16) * 16;
+                p.set((base, base + TIER2_POOL_SIZE));
+            }
+        });
         let g = Guest::allocate_largest();
         let mut vm = Vm { limit: g.size, ..Vm::default() };
         // the null page range (addr 0 in reserve() means "anywhere", so insert it directly)
@@ -720,6 +734,17 @@ impl Emu {
 
     /// A private linear-memory region for a tier-2 module's data and stack.
     fn tier2_region() -> (u32, u32) {
+        let size = x86jit::llvm::MODULE_REGION;
+        let pooled = TIER2_POOL.with(|p| {
+            let (next, end) = p.get();
+            (next != 0 && next + size <= end).then(|| {
+                p.set((next + size, end));
+                next
+            })
+        });
+        if let Some(base) = pooled {
+            return (base, base + size);
+        }
         let region: &'static mut [u8] = Box::leak(vec![0u8; x86jit::llvm::MODULE_REGION as usize + 16].into_boxed_slice());
         let base = (region.as_ptr() as usize as u32).div_ceil(16) * 16;
         (base, base + x86jit::llvm::MODULE_REGION)
