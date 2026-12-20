@@ -223,6 +223,17 @@ for (const step of (opt.moves ?? '').split(';').filter(Boolean)) {
   const [t, x, y] = step.split(',').map(Number);
   setTimeout(() => rt.rt_input(0, x, y, 0), t * 1000).unref();
 }
+// --cursor: log the pointer the page would show whenever it changes
+if (opt.cursor) {
+  let gen = -1;
+  setInterval(() => {
+    const g = rt.rt_cursor_gen();
+    if (g === gen) return;
+    gen = g;
+    const c = rt.rt_cursor();
+    console.log(((performance.now() - t0) / 1000).toFixed(2).padStart(7), 'cursor', c.css ?? 'image ' + c.w + 'x' + c.h + ' hot ' + c.hx + ',' + c.hy);
+  }, 50).unref();
+}
 for (const step of (opt.keys ?? '').split(';').filter(Boolean)) {
   const [t, ...rest] = step.split(',');
   const text = rest.join(',').replace(/\\n/g, String.fromCharCode(13));
