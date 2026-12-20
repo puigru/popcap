@@ -250,8 +250,9 @@ async function launch(bytes, entry, report) {
   applySmooth();
   let frameW = 800, frameH = 600, presents = 0, shown = false, last = null;
   const fit = () => {
-    const stage = $('#stage').getBoundingClientRect();
-    const scale = Math.min(stage.width / frameW, stage.height / frameH);
+    // the stage's layout box (its rotation in immersive portrait does not count)
+    const stage = $('#stage');
+    const scale = Math.min(stage.clientWidth / frameW, stage.clientHeight / frameH);
     const cw = Math.floor(frameW * scale), ch = Math.floor(frameH * scale);
     canvas.style.width = cw + 'px';
     canvas.style.height = ch + 'px';
@@ -342,6 +343,7 @@ async function launch(bytes, entry, report) {
     playerDetail = fn + ' functions recompiled, ' + t2 + ' optimized by LLVM';
   }, 1000);
   bindInput(canvas, runtime, () => [frameW, frameH]);
+  bindKeyboard(runtime);
 }
 
 // The page's pointer follows the game's cursor: hidden while the game draws
@@ -382,8 +384,14 @@ function cursorFollower(canvas, runtime, frameWidth) {
 
 function bindInput(canvas, runtime, frameSize) {
   const pos = (e) => {
-    const r = canvas.getBoundingClientRect();
     const [w, h] = frameSize();
+    if (stageRotated()) {
+      // the stage is turned 90° clockwise: its x runs down the screen, its y leftwards
+      const s = $('#stage').getBoundingClientRect();
+      const u = e.clientY - s.top - canvas.offsetLeft, v = s.right - e.clientX - canvas.offsetTop;
+      return [Math.floor((u / canvas.offsetWidth) * w), Math.floor((v / canvas.offsetHeight) * h)];
+    }
+    const r = canvas.getBoundingClientRect();
     return [Math.floor(((e.clientX - r.left) / r.width) * w), Math.floor(((e.clientY - r.top) / r.height) * h)];
   };
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -413,6 +421,80 @@ function bindInput(canvas, runtime, frameSize) {
   canvas.addEventListener('keyup', (e) => { e.preventDefault(); runtime.input(INPUT.KEYUP, e.keyCode, 0, 0); });
 }
 
+// Touch screens type through the system keyboard: the keyboard buttons focus a
+// hidden text field and its input becomes key presses and characters for the
+// game (Win32 games give no sign of wanting text, so the player opens it).
+function bindKeyboard(runtime) {
+  const kbd = $('#kbd');
+  const buttons = [$('#keyboard'), $('#stage-keyboard')];
+  const touch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+  for (const b of buttons) b.hidden = !touch;
+  const press = (vk, ch) => {
+    if (vk) runtime.input(INPUT.KEYDOWN, vk, 0, 0);
+    if (ch) runtime.input(INPUT.CHAR, ch, 0, 0);
+    if (vk) runtime.input(INPUT.KEYUP, vk, 0, 0);
+  };
+  const typeChar = (c) => {
+    const up = c.toUpperCase();
+    const vk = /^[A-Z0-9 ]$/.test(up) ? up.charCodeAt(0) : 0;
+    press(vk, c.codePointAt(0));
+  };
+  const KEYS = { Backspace: [8, 8], Enter: [13, 13], Escape: [27, 27], Tab: [9, 9], ArrowLeft: [37], ArrowUp: [38], ArrowRight: [39], ArrowDown: [40], Delete: [46] };
+  kbd.addEventListener('keydown', (e) => {
+    const k = KEYS[e.key];
+    if (!k) return;
+    e.preventDefault();
+    press(k[0], k[1]);
+  });
+  kbd.addEventListener('beforeinput', (e) => {
+    e.preventDefault();
+    if (e.inputType === 'deleteContentBackward') press(8, 8);
+    else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') press(13, 13);
+    else if (e.data) for (const c of e.data) typeChar(c);
+  });
+  // whatever got through (autocorrect replacements) is dropped
+  kbd.addEventListener('input', () => (kbd.value = ''));
+  const show = (on) => {
+    for (const b of buttons) b.setAttribute('aria-pressed', String(on));
+  };
+  kbd.addEventListener('focus', () => show(true));
+  kbd.addEventListener('blur', () => show(false));
+  for (const b of buttons) {
+    // keep the field focused when the button is tapped (a blur would close the keyboard first)
+    b.addEventListener('pointerdown', (e) => e.preventDefault());
+    b.addEventListener('click', () => (document.activeElement === kbd ? kbd.blur() : kbd.focus()));
+  }
+}
+
+// Fullscreen: the Fullscreen API (landscape where the browser can lock it),
+// else (iPhone) the immersive player, turned sideways in a portrait viewport.
+const stageRotated = () => $('#player').classList.contains('immersive') && matchMedia('(orientation: portrait)').matches;
+function setImmersive(on) {
+  $('#player').classList.toggle('immersive', on);
+  if (!on) $('#kbd').blur();
+}
+async function enterFullscreen() {
+  const stage = $('#stage');
+  if (document.fullscreenEnabled && stage.requestFullscreen) {
+    await stage.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+    screen.orientation?.lock?.('landscape').catch(() => {});
+  } else {
+    setImmersive(true);
+  }
+}
+function exitFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  setImmersive(false);
+}
+// the visible viewport's height: the player stays above a soft keyboard
+const trackViewport = () => {
+  const vv = window.visualViewport;
+  document.documentElement.style.setProperty('--vvh', (vv ? vv.height : innerHeight) + 'px');
+};
+window.visualViewport?.addEventListener('resize', trackViewport);
+addEventListener('resize', trackViewport);
+trackViewport();
+
 // ------------------------------------------------------------------ boot ---
 
 $('#search').oninput = applySearch;
@@ -438,7 +520,8 @@ function desktopSize() {
   return w >= h ? [w, h] : [h, w];
 }
 
-$('#fullscreen').onclick = () => $('#stage').requestFullscreen?.();
+$('#fullscreen').onclick = enterFullscreen;
+$('#stage-exit').onclick = exitFullscreen;
 
 catalog = (await (await fetch('catalog.json')).json()).installers;
 cached = await store.cachedInstallers();

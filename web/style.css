@@ -117,15 +117,31 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 
 /* ---------------------------------------------------------------- player */
 
-#player { position: fixed; inset: 0; display: flex; flex-direction: column; background: #000; }
-.player-top { padding: 6px 10px; gap: 4px; background: #0c0d10; border-bottom: 1px solid var(--line); }
-#player-title { font-weight: 600; font-size: 14px; margin-left: 4px; }
+/* the player follows the visible viewport (--vvh: above a soft keyboard) */
+#player { position: fixed; left: 0; right: 0; top: 0; height: var(--vvh, 100dvh); display: flex; flex-direction: column; background: #000; }
+.player-top {
+  padding: 6px 10px; gap: 4px; background: #0c0d10; border-bottom: 1px solid var(--line);
+  padding-top: max(6px, env(safe-area-inset-top)); padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right));
+}
+#player-title { font-weight: 600; font-size: 14px; margin-left: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .player-top .spacer { flex: 1; }
 #player-status { color: var(--muted); font-size: 12px; margin-right: 8px; font-variant-numeric: tabular-nums; opacity: 0; transition: opacity 0.3s; }
 .player-top:hover #player-status { opacity: 1; }
 #stage { flex: 1; position: relative; display: flex; align-items: center; justify-content: center; background: #000; min-height: 0; }
 #stage:fullscreen { background: #000; }
 #screen { background: #000; outline: none; cursor: default; touch-action: none; }
+#stage-controls { position: absolute; top: max(10px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right)); z-index: 3; display: none; gap: 6px; }
+#stage-controls .icon-button { width: 40px; height: 40px; color: rgba(255, 255, 255, 0.75); background: rgba(20, 21, 26, 0.45); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+#stage-controls .icon-button[aria-pressed="true"] { color: #111; background: rgba(242, 242, 244, 0.85); }
+/* fullscreen where the browser has no Fullscreen API (iPhone): the stage covers
+   the viewport; a portrait viewport turns the game sideways (landscape) */
+#player.immersive .player-top, #player.immersive #log { display: none; }
+#player.immersive #stage { position: fixed; left: 0; top: 0; width: 100dvw; height: var(--vvh, 100dvh); }
+#player.immersive #stage-controls, #stage:fullscreen #stage-controls { display: flex; }
+@media (orientation: portrait) {
+  #player.immersive #stage { width: var(--vvh, 100dvh); height: 100dvw; transform-origin: 0 0; transform: translateX(100dvw) rotate(90deg); }
+}
+#kbd { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; pointer-events: none; }
 #overlay { position: absolute; inset: 0; display: grid; place-items: center; background: #08090b; overflow: hidden; }
 #overlay-art { position: absolute; inset: -40px; background-size: cover; background-position: center; filter: blur(34px) brightness(0.4) saturate(1.2); transform: scale(1.1); }
 .overlay-box { position: relative; width: min(380px, 80vw); text-align: center; display: grid; gap: 14px; justify-items: center; }
@@ -146,4 +162,3 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 @media (prefers-reduced-motion: reduce) {
   .menu { animation: none; }
 }
-
