@@ -141,7 +141,7 @@ function writeBundle(file, m) {
 if (tier2 > 0) rt.rt_enable_tier2(tier2, Uint32Array.from(hot));
 // audio: pull 20 ms of mixed output every 20 ms (like the browser's audio
 // clock); --wav=FILE keeps it for inspection
-const AUDIO_RATE = 44100;
+const AUDIO_RATE = Number(opt.rate ?? 44100); // --rate=48000: the browser's usual device rate
 rt.rt_audio_init(AUDIO_RATE);
 const audioChunks = [];
 let audioFrames = 0;
