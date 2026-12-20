@@ -432,6 +432,11 @@ fn start_thread(tid: u32, cpu: u32, eip: u32) {
         thread_finished(tid, code);
     });
     let fail: Closure<dyn FnMut(JsValue)> = Closure::once(move |err: JsValue| {
+        // logged first: a trap inside the runtime can leave its state borrowed
+        log(&format!("thread {tid:#x} trapped: {err:?}"));
+        if let Some(stack) = get(&err, "stack").as_string() {
+            log(&stack);
+        }
         with(|e| e.stop(format!("thread {tid:#x} trapped: {err:?}")));
         thread_finished(tid, x86jit::abi::PROCESS_EXIT);
     });
