@@ -72,6 +72,12 @@ function tx(mode, fn, storeName = 'saves') {
 }
 
 export const getTier2 = (key) => tx('readonly', (s) => s.get(key), 'tier2');
+/// Several records in one transaction (undefined where missing).
+export const getTier2Many = (keys) => tx('readonly', (s) => {
+  const out = new Array(keys.length);
+  keys.forEach((k, i) => { s.get(k).onsuccess = (e) => (out[i] = e.target.result); });
+  return out;
+}, 'tier2');
 export const putTier2 = (key, bytes) => tx('readwrite', (s) => s.put(bytes, key), 'tier2');
 export const clearTier2 = () => tx('readwrite', (s) => s.clear(), 'tier2');
 export const countTier2 = () => tx('readonly', (s) => s.count(), 'tier2');
@@ -95,12 +101,25 @@ export async function loadSaves(gameDir) {
 
 const codePrefix = (gameDir, exe) => 'code1:' + gameDir + ':' + exe + ':';
 
+/// "p", or "fallback" if it has not settled after "ms" (a transaction left
+/// open by a web process iOS ended can hold a store for minutes; a game then
+/// starts without its caches).
+export function settleWithin(p, ms, fallback) {
+  return Promise.race([p.catch(() => fallback), new Promise((r) => setTimeout(() => r(fallback), ms))]);
+}
+
 /// The entries of this game's executable made by recompiler build "version"
 /// (key -> bytes); entries of other builds are deleted.
 export async function loadCodeCache(gameDir, exe, version) {
   const game = codePrefix(gameDir, exe);
   const keep = game + version + ':';
-  await tx('readwrite', (s) => {
+  const range = IDBKeyRange.bound(keep, keep + '\uffff');
+  const [keys, values] = await Promise.all([
+    tx('readonly', (s) => s.getAllKeys(range), 'tier2'),
+    tx('readonly', (s) => s.getAll(range), 'tier2'),
+  ]);
+  // other builds' entries go afterwards (not in the way of the game's start)
+  tx('readwrite', (s) => {
     const req = s.openKeyCursor(IDBKeyRange.bound(game, game + '\uffff'));
     req.onsuccess = () => {
       const c = req.result;
@@ -108,12 +127,7 @@ export async function loadCodeCache(gameDir, exe, version) {
       if (!String(c.key).startsWith(keep)) s.delete(c.key);
       c.continue();
     };
-  }, 'tier2');
-  const range = IDBKeyRange.bound(keep, keep + '\uffff');
-  const [keys, values] = await Promise.all([
-    tx('readonly', (s) => s.getAllKeys(range), 'tier2'),
-    tx('readonly', (s) => s.getAll(range), 'tier2'),
-  ]);
+  }, 'tier2').catch(() => {});
   return new Map(keys.map((k, i) => [String(k).slice(keep.length), values[i]]));
 }
 

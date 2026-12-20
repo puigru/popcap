@@ -2,7 +2,7 @@
 // recompiler that emits wasm modules at run time.  Guest threads run as
 // WebAssembly.promising calls and block through JSPI (WebAssembly.Suspending).
 import init, * as rt from '../pkg/popcap_web.js';
-import { getTier2, putTier2, loadCodeCache, putCodeCache } from './store.js';
+import { getTier2, getTier2Many, putTier2, loadCodeCache, putCodeCache, settleWithin } from './store.js';
 import { createAudio } from './audio.js';
 
 export function jspiSupported() {
@@ -39,7 +39,7 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
   // tier-1 code cache: translations of earlier sessions (loaded before the
   // game starts, since lookups are synchronous); new ones are written in batches
   const codeVersion = rt.rt_code_cache_version();
-  const codeCache = await loadCodeCache(gameDir, gameExe, codeVersion).catch(() => new Map());
+  const codeCache = await settleWithin(loadCodeCache(gameDir, gameExe, codeVersion), 5000, new Map());
   let codeNew = [];
   const flushCode = () => {
     if (!codeNew.length) return;
@@ -99,7 +99,7 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
   const requestTier2 = async (id, addr, key, ll) => {
     // never answer inside the runtime's call (it is still busy with this request)
     await null;
-    const hit = preloaded.get(key) ?? await getTier2(key).catch(() => undefined);
+    const hit = preloaded.get(key) ?? await settleWithin(getTier2(key), 5000, undefined);
     if (hit instanceof Uint8Array && hit.length > 8) {
       counters.cached++;
       rt.rt_tier2_done(addr, hit, 0);
@@ -149,12 +149,14 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
   // functions that reached tier 2 in earlier sessions: their cached modules
   // install as soon as tier 1 compiles them (loading code runs optimized)
   if (tier2) {
-    const saved = await getTier2(hotKey).catch(() => null);
-    for (const [addr, key] of Array.isArray(saved) ? saved : []) {
+    const saved = await settleWithin(getTier2(hotKey), 5000, null);
+    const entries = Array.isArray(saved) ? saved : [];
+    const modules = await settleWithin(getTier2Many(entries.map(([, key]) => key)), 8000, []);
+    entries.forEach(([addr, key], i) => {
       hot.set(addr, key);
-      const m = await getTier2(key).catch(() => undefined);
+      const m = modules[i];
       if (m instanceof Uint8Array && m.length > 8) preloaded.set(key, m);
-    }
+    });
     hotBefore = hot.size;
     rt.rt_enable_tier2(TIER2_THRESHOLD, Uint32Array.from(hot.keys()));
     setInterval(() => { if (hot.size !== hotBefore) { hotBefore = hot.size; putTier2(hotKey, [...hot]).catch(() => {}); } }, 15000);
