@@ -1,0 +1,6 @@
+{
+  "title": "Zuma's Revenge",
+  "installer": "ZumasRevengeSetup.exe",
+  "screen": "1280x800",
+  "timeline": "zumasrevenge/play.input"
+}

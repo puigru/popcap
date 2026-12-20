@@ -1,0 +1,15 @@
+# Heavy Weapon: mission 6 (Tankylvania) for a player who has cleared five
+# missions (crafted profile: users.dat from mkprofile.py)
+30.5 click 320 432        # title: click here to play
+32.0 click 100 250        # mission mode
+33.0 click 169 315        # continue mission 6
+# the armory: the five upgrade points those missions earned
+35.0 click 160 244        # laser
++0.4 click 160 244        # laser
++0.4 click 160 144        # homing missiles
++0.4 click 477 47         # rockets
++0.4 click 477 144        # flak cannon
++0.8 click 564 444        # GO!
+41.0 click 120 453        # click here to invade
+42.5 click 16 455         # how to play: do not show this screen at startup
++0.4 click 597 455        # OK

@@ -1,0 +1,18 @@
+{
+  "title": "Heavy Weapon",
+  "installer": "HeavyWeaponSetup.exe",
+  "screen": "1024x768",
+  "timeline": "heavyweapon/play.input",
+  "restore": {
+    "C:\\Games\\HeavyWeaponSetup\\userdata\\users.dat": "heavyweapon/users.dat",
+    "registry.tsv": "heavyweapon/registry.tsv"
+  },
+  "bot": "heavyweapon/bot.mjs",
+  "botTimeline": "heavyweapon/moves.input",
+  "botFrom": 44,
+  "botUntil": 64,
+  "clip": {
+    "start": 55.5,
+    "seconds": 8
+  }
+}
