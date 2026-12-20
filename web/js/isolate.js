@@ -3,6 +3,7 @@
 // the page itself comes through it.  A no-op behind popcap-server.
 (() => {
   const FLAG = 'popcap-coi-reload';
+  document.documentElement.dataset.isolated = String(self.crossOriginIsolated);   // for diagnostics
   if (self.crossOriginIsolated) { sessionStorage.removeItem(FLAG); return; }
   if (!window.isSecureContext || !('serviceWorker' in navigator)) return;
   const reloadOnce = () => {
