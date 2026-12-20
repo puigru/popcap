@@ -63,7 +63,7 @@ pub fn helper(cpu: u32, id: i32, a: u32, b: u32) -> u32 {
             regs[k as usize]
         }
         h::RDTSC => {
-            let t = with(|e| e.host.now_ms()) * 1.0e6;
+            let t = with(|e| e.host.poll_ms()) * 1.0e6;
             let v = t as u64;
             if a == 0 { v as u32 } else { (v >> 32) as u32 }
         }

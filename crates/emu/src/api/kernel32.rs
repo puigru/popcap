@@ -598,13 +598,13 @@ pub fn register(r: &mut Registry) {
     });
 
     // time
-    r.sync(K, "GetTickCount", 0, |e, _| Ret::V(now(e) as u64 as u32));
+    r.sync(K, "GetTickCount", 0, |e, _| Ret::V(e.host.poll_ms() as u64 as u32));
     r.sync(K, "QueryPerformanceFrequency", 1, |e, a| {
         e.g.w64(a.get(0), 1_000_000);
         Ret::V(1)
     });
     r.sync(K, "QueryPerformanceCounter", 1, |e, a| {
-        let t = (now(e) * 1000.0) as u64;
+        let t = (e.host.poll_ms() * 1000.0) as u64;
         e.g.w64(a.get(0), t);
         Ret::V(1)
     });

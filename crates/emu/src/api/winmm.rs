@@ -7,7 +7,7 @@ const M: &str = "WINMM.DLL";
 const MMSYSERR_NODRIVER: u32 = 6;
 
 pub fn register(r: &mut Registry) {
-    r.sync(M, "timeGetTime", 0, |e, _| Ret::V(e.host.now_ms() as u64 as u32));
+    r.sync(M, "timeGetTime", 0, |e, _| Ret::V(e.host.poll_ms() as u64 as u32));
     r.sync(M, "timeBeginPeriod", 1, |_, _| Ret::V(0));
     r.sync(M, "timeEndPeriod", 1, |_, _| Ret::V(0));
     r.sync(M, "timeGetDevCaps", 2, |e, a| {

@@ -64,6 +64,68 @@ thread_local! {
     static TAIL_CALLS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// RAM the next process reports to the game (rt_set_ram_mb)
     static RAM_MB: std::cell::Cell<u32> = const { std::cell::Cell::new(1024) };
+    /// Deterministic capture (rt_virtual_clock): the guest's clock, released one
+    /// display frame at a time by the embedding (rt_vframe)
+    static VIRTUAL: std::cell::Cell<Option<Virtual>> = const { std::cell::Cell::new(None) };
+}
+
+/// A virtual clock.  Guest code runs in no time except for a fixed cost per
+/// instruction budget (and a microsecond per clock read, see Host::poll_ms);
+/// when every thread waits, the clock jumps to the earliest deadline.  Time
+/// never passes "target", the end of the display frame the embedding released:
+/// there the scheduler stops and calls the "vframe" callback.  Runs are then
+/// independent of the machine's speed and reproduce exactly (with tier 2 off:
+/// its modules arrive asynchronously).
+#[derive(Clone, Copy)]
+struct Virtual {
+    now: f64,
+    target: f64,
+    /// the embedding waits for this frame's "vframe" callback
+    waiting: bool,
+}
+
+/// virtual CPU speed: instruction-budget units per millisecond
+const VIRTUAL_UNITS_PER_MS: f64 = 2_000_000.0;
+/// what one read of the clock costs (busy-wait loops move time forward)
+const VIRTUAL_POLL_MS: f64 = 0.001;
+/// what resuming a thread costs: a thread that waits with Sleep(0) or a zero
+/// timeout for another one that sleeps must see time pass, as on a real machine
+const VIRTUAL_SWITCH_MS: f64 = 0.005;
+/// the virtual clock's calendar: 2010-01-01 12:00 UTC at clock 0
+const VIRTUAL_EPOCH_MS: f64 = 1_262_347_200_000.0;
+
+fn virtual_clock() -> Option<Virtual> {
+    VIRTUAL.with(|v| v.get())
+}
+
+fn update_virtual(f: impl FnOnce(&mut Virtual)) {
+    VIRTUAL.with(|v| {
+        if let Some(mut x) = v.get() {
+            f(&mut x);
+            v.set(Some(x));
+        }
+    })
+}
+
+/// The guest's clock: the virtual clock when capturing, else performance.now().
+fn clock_now() -> f64 {
+    virtual_clock().map_or_else(perf_now, |v| v.now)
+}
+
+/// The released frame is over: hand control back to the embedding.
+fn virtual_frame_end() {
+    let waiting = virtual_clock().is_some_and(|v| v.waiting);
+    if !waiting {
+        return;
+    }
+    update_virtual(|v| {
+        v.now = v.now.max(v.target);
+        v.waiting = false;
+    });
+    let cb = glue(|g| get(&g.callbacks, "vframe"));
+    if let Some(f) = cb.dyn_ref::<Function>() {
+        let _ = f.call0(&JsValue::NULL);
+    }
 }
 
 fn glue<R>(f: impl FnOnce(&mut Glue) -> R) -> R {
@@ -171,10 +233,14 @@ impl Host for WebHost {
         ids.iter().map(|id| self.add_to_table(&get(&exports, &format!("t{id}")))).collect()
     }
     fn now_ms(&self) -> f64 {
-        perf_now()
+        clock_now()
+    }
+    fn poll_ms(&self) -> f64 {
+        update_virtual(|v| v.now += VIRTUAL_POLL_MS);
+        clock_now()
     }
     fn unix_ms(&self) -> f64 {
-        date_now()
+        virtual_clock().map_or_else(date_now, |v| VIRTUAL_EPOCH_MS + v.now)
     }
     fn log(&self, msg: &str) {
         let cb = glue(|g| get(&g.callbacks, "log"));
@@ -286,7 +352,7 @@ pub fn rt_yield(cpu: u32) -> JsValue {
         let then: Function = get(&p, "then").unchecked_into();
         return then.call1(&p, &start).unwrap_or(JsValue::UNDEFINED);
     }
-    let now = perf_now();
+    let now = clock_now();
     let (start, shared_quantum) = glue(|g| (g.slice_start, g.shared_quantum));
     // Alone, a thread runs 12 ms slices. When other threads are ready too
     // (on the native machine they would run on other cores), slices shrink so
@@ -300,7 +366,12 @@ pub fn rt_yield(cpu: u32) -> JsValue {
     });
     let (quantum, budget) = if contended { (shared_quantum, 20_000) } else { (12.0, 200_000) };
     unsafe { *((cpu + x86jit::abi::CPU_BUDGET) as usize as *mut i32) = budget };
-    if now - start < quantum {
+    // virtual clock: the budget that ran out cost its time; the slice ends at
+    // the end of the released frame too
+    update_virtual(|v| v.now += budget as f64 / VIRTUAL_UNITS_PER_MS);
+    let now = clock_now();
+    let frame_over = virtual_clock().is_some_and(|v| now >= v.target);
+    if now - start < quantum && !frame_over {
         return JsValue::UNDEFINED; // keep running without suspending
     }
     with(|e| {
@@ -312,6 +383,21 @@ pub fn rt_yield(cpu: u32) -> JsValue {
 }
 
 fn schedule(delay: f64) {
+    if virtual_clock().is_some() {
+        // virtual clock: tick() moves time itself; wake up right away
+        if glue(|g| std::mem::replace(&mut g.tick_pending, true)) {
+            return;
+        }
+        let port = glue(|g| g.wake_port.clone());
+        if let Ok(post) = Reflect::get(&port, &"postMessage".into()).and_then(|p| p.dyn_into::<Function>()) {
+            if post.call1(&port, &JsValue::NULL).is_ok() {
+                return;
+            }
+        }
+        let f = glue(|g| g.timer_tick.clone());
+        set_timeout(f.unchecked_ref(), 0.0);
+        return;
+    }
     let now = perf_now();
     let due = now + delay.max(0.0);
     // a tick is already on its way: keep it unless it is a timer for later
@@ -379,6 +465,10 @@ fn tick() {
     if glue(|g| g.running.is_some() || g.finished) {
         return;
     }
+    if virtual_clock().is_some_and(|v| v.now >= v.target) {
+        virtual_frame_end();
+        return;
+    }
     // start the oldest thread created since the last tick; starting runs it,
     // so the others stay queued for the following ticks.  Threads created
     // suspended wait in the queue for ResumeThread.
@@ -391,7 +481,7 @@ fn tick() {
         start_thread(tid, cpu, start);
         return;
     }
-    let now = perf_now();
+    let now = clock_now();
     let (pick, earliest) = with(|e| {
         let mut earliest = f64::INFINITY;
         let mut pick = None;
@@ -418,10 +508,11 @@ fn tick() {
         Some(tid) => {
             let resolve = glue(|g| g.resolvers.remove(&tid));
             if let Some(r) = resolve {
+                update_virtual(|v| v.now += VIRTUAL_SWITCH_MS);
                 glue(|g| {
                     g.tick_stats[0] += 1;
                     g.running = Some(tid);
-                    g.slice_start = perf_now();
+                    g.slice_start = clock_now();
                 });
                 with(|e| e.current = tid);
                 let _ = r.call0(&JsValue::NULL);
@@ -432,9 +523,20 @@ fn tick() {
         }
         None if earliest.is_finite() => {
             glue(|g| g.tick_stats[2] += 1);
-            schedule((earliest - now).max(0.0))
+            match virtual_clock() {
+                // every thread waits: jump to the first deadline within the frame
+                Some(v) if earliest < v.target => {
+                    update_virtual(|v| v.now = v.now.max(earliest));
+                    schedule(0.0)
+                }
+                Some(_) => virtual_frame_end(),
+                None => schedule((earliest - now).max(0.0)),
+            }
         }
-        None => glue(|g| g.tick_stats[3] += 1), // everything waits for messages: input wakes us up
+        None => {
+            glue(|g| g.tick_stats[3] += 1); // everything waits for messages: input wakes us up
+            virtual_frame_end();
+        }
     }
 }
 
@@ -443,7 +545,7 @@ fn start_thread(tid: u32, cpu: u32, eip: u32) {
     let runner: Function = promising.call1(&JsValue::NULL, &run).expect("WebAssembly.promising").unchecked_into();
     glue(|g| {
         g.running = Some(tid);
-        g.slice_start = perf_now();
+        g.slice_start = clock_now();
     });
     with(|e| e.current = tid);
     let p: Promise = runner.call2(&JsValue::NULL, &cpu.into(), &eip.into()).expect("run").unchecked_into();
@@ -695,7 +797,7 @@ pub fn rt_stats() -> String {
 #[wasm_bindgen]
 pub fn rt_threads() -> String {
     let (running, pending, ts) = glue(|g| (g.running, g.tick_pending, g.tick_stats));
-    let now = perf_now();
+    let now = clock_now();
     with(|e| {
         let mut s = format!("running {running:x?}, tick pending {pending}, now {now:.0}, signal_gen {}, ticks {ts:?}\n", e.signal_gen);
         for (tid, t) in &e.threads {
@@ -747,6 +849,71 @@ pub fn rt_frame() {
         }
     });
     schedule(0.0);
+}
+
+/// Deterministic capture: from now on the guest's clock is virtual and starts
+/// at "start_ms"; it stands still until the first rt_vframe.  Call before rt_start.
+#[wasm_bindgen]
+pub fn rt_virtual_clock(start_ms: f64) {
+    VIRTUAL.with(|v| v.set(Some(Virtual { now: start_ms, target: start_ms, waiting: false })));
+}
+
+/// Deterministic capture: release the display frame that ends at "target_ms"
+/// on the virtual clock (a display refresh, then the game runs until the
+/// clock reaches the target).  The "vframe" callback reports the end.
+#[wasm_bindgen]
+pub fn rt_vframe(target_ms: f64) {
+    update_virtual(|v| {
+        v.target = target_ms;
+        v.waiting = true;
+    });
+    rt_frame();
+}
+
+/// Call a guest function as the game would (forced state for captures): a
+/// stub loads registers, pushes the stack arguments, calls "target" and
+/// returns; it runs as a new guest thread, which the scheduler starts before
+/// any other thread resumes.  "regs" = [mask, eax, ecx, edx, ebx, esi, edi]
+/// (mask bit i: load register i; game code often passes "this" in ecx, esi or
+/// edi).  "args" are pushed so that args[0] is the first stack argument.
+/// Returns the thread id.
+#[wasm_bindgen]
+pub fn rt_call(target: u32, regs: &[u32], args: &[u32]) -> u32 {
+    let tid = with(|e| {
+        let stub = e.alloc(64 + 5 * args.len() as u32);
+        // push ebp; mov ebp, esp (the callee may or may not pop its arguments)
+        let mut code = vec![0x55, 0x89, 0xE5];
+        // mov r32, imm32 (B8+r: eax 0, ecx 1, edx 2, ebx 3, esi 6, edi 7)
+        for (i, op) in [0xB8u8, 0xB9, 0xBA, 0xBB, 0xBE, 0xBF].iter().enumerate() {
+            if regs.first().is_some_and(|m| m & (1 << i) != 0) {
+                code.push(*op);
+                code.extend_from_slice(&regs[1 + i].to_le_bytes());
+            }
+        }
+        for a in args.iter().rev() {
+            code.push(0x68);
+            code.extend_from_slice(&a.to_le_bytes());
+        }
+        let at = stub + code.len() as u32;
+        code.push(0xE8);
+        code.extend_from_slice(&target.wrapping_sub(at + 5).to_le_bytes());
+        // mov esp, ebp; pop ebp; ret 4 (the thread's entry has one parameter)
+        code.extend_from_slice(&[0x89, 0xEC, 0x5D, 0xC2, 0x04, 0x00]);
+        for (i, b) in code.iter().enumerate() {
+            e.g.w8(stub + i as u32, *b);
+        }
+        let tid = emu::api::kernel32::create_thread(e, stub, 0, 0x10_0000, false, false);
+        e.log(&format!("rt_call {target:#x} regs={regs:x?} args={args:x?} on thread {tid:#x}"));
+        tid
+    });
+    schedule(0.0);
+    tid
+}
+
+/// The virtual clock's time (ms), or performance.now() without one.
+#[wasm_bindgen]
+pub fn rt_clock() -> f64 {
+    clock_now()
 }
 
 /// Version of the tier-1 code cache entries this build makes (the recompiler's

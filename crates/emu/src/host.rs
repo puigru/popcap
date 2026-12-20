@@ -8,6 +8,12 @@ pub trait Host {
     fn install_thunks(&mut self, wasm: &[u8], ids: &[u32]) -> Result<Vec<u32>, String>;
     /// Milliseconds since an arbitrary epoch (monotonic, sub-millisecond precision).
     fn now_ms(&self) -> f64;
+    /// The clock as a guest's polling call reads it (GetTickCount,
+    /// QueryPerformanceCounter, timeGetTime, clock, rdtsc).  A virtual clock
+    /// advances a little on each read, so busy-wait loops on these see time pass.
+    fn poll_ms(&self) -> f64 {
+        self.now_ms()
+    }
     /// Wall clock: milliseconds since the Unix epoch.
     fn unix_ms(&self) -> f64;
     fn log(&self, msg: &str);

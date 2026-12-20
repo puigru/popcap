@@ -370,7 +370,7 @@ fn register_more(r: &mut Registry) {
         }
         Ret::V(t)
     });
-    r.cdecl(C, "clock", |e, _| Ret::V(e.host.now_ms() as u32));
+    r.cdecl(C, "clock", |e, _| Ret::V(e.host.poll_ms() as u32));
     r.cdecl(C, "_purecall", |e, _| {
         e.stop("pure virtual function call".into());
         Ret::V(0)
