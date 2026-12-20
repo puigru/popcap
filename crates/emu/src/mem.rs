@@ -85,6 +85,28 @@ impl Guest {
     pub fn fill(&self, addr: u32, len: u32, v: u8) {
         self.slice_mut(addr, len as usize).fill(v);
     }
+    /// Zero a range without writing pages that are zero already: memory a
+    /// browser has never had written costs nothing until it is, and games
+    /// reserve far more than they use (VirtualAlloc, HEAP_ZERO_MEMORY blocks).
+    pub fn zero(&self, addr: u32, len: u32) {
+        let s = self.slice_mut(addr, len as usize);
+        let mut i = 0;
+        // the unaligned head
+        let head = ((addr.wrapping_neg()) & (PAGE - 1)) as usize;
+        if head > 0 {
+            let n = head.min(s.len());
+            s[..n].fill(0);
+            i = n;
+        }
+        while i < s.len() {
+            let n = (PAGE as usize).min(s.len() - i);
+            let page = &mut s[i..i + n];
+            if page.iter().any(|&b| b != 0) {
+                page.fill(0);
+            }
+            i += n;
+        }
+    }
     pub fn u8(&self, a: u32) -> u8 {
         self.slice(a, 1)[0]
     }
@@ -296,7 +318,7 @@ impl Heap {
         self.sizes.insert(addr, size);
         self.bytes_in_use += size as u64;
         if zero {
-            g.fill(addr, size, 0);
+            g.zero(addr, size);
         }
         Some(addr)
     }
@@ -329,7 +351,7 @@ impl Heap {
         let data = g.slice(addr, old as usize).to_vec();
         g.write(new, &data);
         if zero {
-            g.fill(new + old, self.size(new).unwrap() - old, 0);
+            g.zero(new + old, self.size(new).unwrap() - old);
         }
         self.free(addr);
         Some(new)

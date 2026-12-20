@@ -56,7 +56,7 @@ pub fn version_resource(d: &[u8]) -> Option<Vec<u8>> {
 fn file_bytes(e: &Emu, path: &str) -> Option<Vec<u8>> {
     let key = e.vfs.file_key(path);
     if let Some(d) = e.vfs.data(&key) {
-        return Some(d.clone());
+        return Some(d.to_vec());
     }
     e.vfs.read_module_file(path).map(|(_, d)| d)
 }

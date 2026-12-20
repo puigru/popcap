@@ -403,7 +403,7 @@ async fn bind_to_storage(a: Args) -> Ret {
         let url = moniker_url(e, a.get(0));
         let path = url_to_path(&url);
         let key = e.vfs.file_key(&path);
-        let Some(data) = e.vfs.data(&key).cloned() else {
+        let Some(data) = e.vfs.data(&key).map(|d| d.to_vec()) else {
             e.log(&format!("BindToStorage({url}): not found"));
             return Err(INET_E_RESOURCE_NOT_FOUND);
         };

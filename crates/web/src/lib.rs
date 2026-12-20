@@ -623,7 +623,7 @@ pub fn rt_start(exe: &str, trace: &str) -> Result<(), JsValue> {
         e.watch = e.trace_api.iter().find_map(|t| t.strip_prefix("watch:")).and_then(|a| u32::from_str_radix(a, 16).ok()).map(|a| (a, 0));
         let path = format!("{}\\{}", e.vfs.game_dir, exe);
         let key = e.vfs.file_key(&path);
-        let data = e.vfs.data(&key).ok_or(format!("{path} not found"))?.clone();
+        let data = e.vfs.data(&key).ok_or(format!("{path} not found"))?.to_vec();
         let loaded = emu::pe::load(e, &data, exe, &path)?;
         e.log(&format!("loaded {exe} at {:#x}, {} API thunks", loaded.base, e.thunks.len()));
         emu::api::kernel32::setup_process(e, loaded.base, &path, loaded.new_dlls);

@@ -106,7 +106,7 @@ fn mmio_open(e: &mut Emu, name: u32, info: u32, flags: u32) -> Ret {
     } else {
         let path = e.g.cstr(name);
         let key = e.vfs.file_key(&path);
-        let Some(data) = e.vfs.data(&key).cloned() else {
+        let Some(data) = e.vfs.data(&key).map(|d| d.to_vec()) else {
             set_err(e, MMIOERR_FILENOTFOUND);
             return Ret::V(0);
         };

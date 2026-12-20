@@ -347,7 +347,7 @@ pub fn register(r: &mut Registry) {
         let _ = ty;
         let r = e.vm.reserve(addr & !0xFFFF, size, prot).unwrap_or(0);
         if r != 0 {
-            e.g.fill(r, size.div_ceil(0x1000) * 0x1000, 0);
+            e.g.zero(r, size.div_ceil(0x1000) * 0x1000);
         }
         Ret::V(r)
     });
@@ -536,8 +536,8 @@ pub fn register(r: &mut Registry) {
         if let Some(Object::File(f)) = e.objects.map.get(&h) {
             if f.write {
                 let k = f.key.clone();
-                if let Some(d) = e.vfs.files.get(&k) {
-                    let (path, data) = (d.0.clone(), d.1.clone());
+                if let (Some(d), Some(data)) = (e.vfs.files.get(&k), e.vfs.data(&k)) {
+                    let (path, data) = (d.0.clone(), data.to_vec());
                     e.host.persist(&path, &data);
                 }
             }
@@ -669,7 +669,7 @@ pub fn register(r: &mut Registry) {
         }
         let Some(Object::File(f)) = e.objects.map.get_mut(&h) else { return Ret::V(0) };
         let (key, pos) = (f.key.clone(), f.pos);
-        let data = e.vfs.data(&key).map(|d| d.as_slice()).unwrap_or(&[]);
+        let data = e.vfs.data(&key).unwrap_or(&[]);
         let start = (pos as usize).min(data.len());
         let end = (start + n as usize).min(data.len());
         let chunk = data[start..end].to_vec();
@@ -877,12 +877,21 @@ pub fn register(r: &mut Registry) {
             set_last_error(e, 8);
             return Ret::V(0);
         };
-        e.g.fill(view, size.div_ceil(0x1000) * 0x1000, 0);
+        let mut n = 0;
         if let Some(k) = &file_key {
-            let data = e.vfs.data(k).cloned().unwrap_or_default();
-            let n = data.len().min(size as usize);
-            e.g.write(view, &data[..n]);
+            if let Some(data) = e.vfs.data(k) {
+                n = data.len().min(size as usize);
+                e.g.write(view, &data[..n]);
+            }
+            // a read-only mapping of the whole file: the view becomes the file's
+            // only copy (games map their 100 MB resource archives)
+            let read_only = matches!(a.get(2) & 0xFF, 0x02 | 0x20);
+            if read_only && n as u32 == file_len && file_len > 0 && !e.vfs.dirty.contains(k) {
+                let at = e.g.slice(view, n).as_ptr();
+                e.vfs.back_with(k, at, n);
+            }
         }
+        e.g.zero(view + n as u32, size.div_ceil(0x1000) * 0x1000 - n as u32);
         let h = e.objects.add(Object::Mapping { file: (a.get(0) != INVALID_HANDLE).then_some(a.get(0)), size, view });
         if !name.is_empty() {
             e.named.insert(name, h);

@@ -488,7 +488,7 @@ pub fn register(r: &mut Registry) {
 /// Copy file "src" to "dst" in the VFS (and persist it like a written file).
 fn copy_file(e: &mut Emu, src: &str, dst: &str, fail_if_exists: bool, remove_src: bool) -> Ret {
     let k = e.vfs.file_key(src);
-    let Some(data) = e.vfs.data(&k).cloned() else {
+    let Some(data) = e.vfs.data(&k).map(|d| d.to_vec()) else {
         set_last_error(e, ERROR_FILE_NOT_FOUND);
         return Ret::V(0);
     };

@@ -63,7 +63,7 @@ fn set_pos(e: &mut Emu, h: u32, p: u64) {
 fn h_read(e: &mut Emu, h: u32, n: usize, text: bool) -> Vec<u8> {
     let Some(Object::File(f)) = e.objects.map.get(&h) else { return Vec::new() };
     let (key, start) = (f.key.clone(), f.pos as usize);
-    let data = e.vfs.data(&key).map(|d| d.as_slice()).unwrap_or(&[]);
+    let data = e.vfs.data(&key).unwrap_or(&[]);
     let mut p = start.min(data.len());
     let mut out = Vec::with_capacity(n.min(data.len() - p));
     while out.len() < n && p < data.len() {

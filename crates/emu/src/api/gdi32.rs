@@ -519,7 +519,7 @@ fn new_bitmap(e: &mut Emu, w: u32, h: u32, bpp: u32, top_down: bool, colors: Vec
         Some(b) => (b, false),
         None => {
             let b = e.alloc(size);
-            e.g.fill(b, size, 0);
+            e.g.zero(b, size);
             (b, true)
         }
     };

@@ -85,7 +85,7 @@ pub fn load(e: &mut Emu, data: &[u8], name: &str, path: &str) -> Result<Loaded, 
             e.vm.reserve(0, image_size, 0x40).ok_or("no address space for image")?
         }
     };
-    e.g.fill(base, image_size, 0);
+    e.g.zero(base, image_size);
     e.g.write(base, &data[..header_size.min(data.len() as u32) as usize]);
     let mut sections = Vec::new();
     for i in 0..nsec {
@@ -226,7 +226,7 @@ pub fn emulated_module(e: &mut Emu, dll: &str) -> u32 {
         exports.insert(name.clone(), t);
     }
     let img = 0x1_0000u32;
-    e.g.fill(base, img, 0);
+    e.g.zero(base, img);
     e.g.w16(base, 0x5A4D);
     e.g.w32(base + 0x3C, 0x80);
     let nt = base + 0x80;

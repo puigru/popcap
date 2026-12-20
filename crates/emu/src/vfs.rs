@@ -12,6 +12,9 @@ pub struct Vfs {
     pub cwd: String,
     pub game_dir: String,
     pub dirty: BTreeSet<String>,
+    /// Files whose contents live in guest memory instead (host address, length):
+    /// a read-only file mapping holds a copy anyway, so the file is not kept twice.
+    backed: std::collections::HashMap<String, (usize, usize)>,
 }
 
 pub struct OpenFile {
@@ -92,6 +95,7 @@ impl Vfs {
         if let Some((parent, _)) = p.rsplit_once('\\') {
             self.mkdirs(parent);
         }
+        self.backed.remove(&key(&p));
         self.files.insert(key(&p), (p, data));
     }
 
@@ -114,11 +118,31 @@ impl Vfs {
         let p = self.resolve(path);
         self.dirs.contains(&key(p.trim_end_matches('\\'))) || self.dirs.contains(&key(&p))
     }
-    pub fn data(&self, k: &str) -> Option<&Vec<u8>> {
-        self.files.get(k).map(|(_, d)| d)
+    pub fn data(&self, k: &str) -> Option<&[u8]> {
+        if let Some(&(p, n)) = self.backed.get(k) {
+            // guest memory is never freed while the process runs
+            return Some(unsafe { std::slice::from_raw_parts(p as *const u8, n) });
+        }
+        self.files.get(k).map(|(_, d)| d.as_slice())
     }
     pub fn data_mut(&mut self, k: &str) -> Option<&mut Vec<u8>> {
+        if let Some((p, n)) = self.backed.remove(k) {
+            let copy = unsafe { std::slice::from_raw_parts(p as *const u8, n) }.to_vec();
+            if let Some((_, d)) = self.files.get_mut(k) {
+                *d = copy;
+            }
+        }
         self.files.get_mut(k).map(|(_, d)| d)
+    }
+    /// From now on the file's contents are the "len" bytes at host address "at"
+    /// (a read-only view of it in guest memory); its own copy is dropped.
+    pub fn back_with(&mut self, k: &str, at: *const u8, len: usize) {
+        if let Some((_, d)) = self.files.get_mut(k) {
+            if d.len() == len {
+                *d = Vec::new();
+                self.backed.insert(k.to_string(), (at as usize, len));
+            }
+        }
     }
     pub fn file_key(&self, path: &str) -> String {
         key(&self.resolve(path))
@@ -127,6 +151,7 @@ impl Vfs {
         let p = self.resolve(path);
         let k = key(&p);
         if truncate || !self.files.contains_key(&k) {
+            self.backed.remove(&k);
             self.files.insert(k.clone(), (p, Vec::new()));
         }
         k
@@ -134,6 +159,7 @@ impl Vfs {
     pub fn remove(&mut self, path: &str) -> bool {
         let k = key(&self.resolve(path));
         self.dirty.insert(k.clone());
+        self.backed.remove(&k);
         self.files.remove(&k).is_some()
     }
 
@@ -141,7 +167,9 @@ impl Vfs {
     pub fn read_module_file(&self, dll: &str) -> Option<(String, Vec<u8>)> {
         let name = dll.rsplit(['\\', '/']).next().unwrap_or(dll);
         let p = format!("{}\\{}", self.game_dir, name);
-        self.files.get(&key(&p)).map(|(d, v)| (d.clone(), v.clone()))
+        let k = key(&p);
+        let display = self.files.get(&k)?.0.clone();
+        self.data(&k).map(|v| (display, v.to_vec()))
     }
 
     /// Directory listing for FindFirstFile: entries of "dir" matching the wildcard.
@@ -163,14 +191,14 @@ impl Vfs {
                 out.push((rest.to_string(), true, 0));
             }
         }
-        for (k, (disp, data)) in self.files.range(prefix.clone()..) {
+        for (k, (disp, _)) in self.files.range(prefix.clone()..) {
             if !k.starts_with(&prefix) {
                 break;
             }
             let rest = &k[prefix.len()..];
             if !rest.contains('\\') && wildcard(&pat.to_lowercase(), rest) {
                 let name = disp.rsplit('\\').next().unwrap_or(rest).to_string();
-                out.push((name, false, data.len() as u64));
+                out.push((name, false, self.data(k).map_or(0, |d| d.len()) as u64));
             }
         }
         out
