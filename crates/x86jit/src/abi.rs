@@ -23,7 +23,21 @@ pub const CPU_BUDGET: u32 = 0x124;
 /// and ID (21).  Software toggles ID to detect CPUID.
 pub const CPU_EFLAGS_EXTRA: u32 = 0x128;
 pub const EFLAGS_EXTRA_MASK: u32 = (1 << 14) | (1 << 18) | (1 << 21);
+/// Bounded-stack mode (Options::tail_calls off): estimated bytes of native
+/// stack the thread's frames use on its current JSPI stack (see STACK_LIMIT).
+pub const CPU_STACK: u32 = 0x12C;
+/// A call past STACK_LIMIT stores its callee's table index + 1 here and calls
+/// "yield_", which runs the callee on a fresh stack and leaves its result in
+/// CPU_HOP_RET.
+pub const CPU_HOP: u32 = 0x130;
+pub const CPU_HOP_RET: u32 = 0x134;
 pub const CPU_STATE_SIZE: u32 = 0x200;
+
+/// Bounded-stack mode: estimated native stack (bytes) a thread's frames may
+/// use before calls move to a fresh stack and jumps out of a function unwind
+/// to the dispatcher. JavaScriptCore gives each JSPI stack about 400 KB; the
+/// rest is left for the runtime's own frames below the guest's.
+pub const STACK_LIMIT: i32 = 160 << 10;
 
 pub fn reg_offset(r: u8) -> u32 {
     REG_EAX + 4 * r as u32

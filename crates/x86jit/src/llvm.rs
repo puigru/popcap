@@ -36,6 +36,12 @@ pub const CLANG_ARGS: &[&str] = &[
     "-c",
 ];
 
+/// CLANG_ARGS for the code's tail-call mode (Options::tail_calls): without
+/// tail calls LLVM must not turn calls into return_call either.
+pub fn clang_args(tail_calls: bool) -> Vec<&'static str> {
+    CLANG_ARGS.iter().copied().filter(|a| tail_calls || *a != "-mtail-call").collect()
+}
+
 /// wasm-ld arguments that link the object into a position-independent module
 /// importing the runtime's memory ("env"."memory") and function table
 /// ("env"."__indirect_function_table") and exporting the given functions.
@@ -64,11 +70,11 @@ pub const MODULE_STACK: u32 = 4 << 10;
 /// Cache key of a tier-2 module: a 128-bit hash of its LLVM IR (and of the
 /// toolchain arguments) as hex. Stable across sessions and hosts. (Modules
 /// keep their name section: profiles show the guest address.)
-pub fn module_key(ll: &str) -> String {
+pub fn module_key(ll: &str, tail_calls: bool) -> String {
     let mut a: u64 = 0xcbf2_9ce4_8422_2325;
     let mut b: u64 = 0x8422_2325_cbf2_9ce4 ^ ll.len() as u64;
     let ld = wasm_ld_args(&[]).join(" ");
-    for chunk in [ll.as_bytes(), CLANG_ARGS.join(" ").as_bytes(), ld.as_bytes(), b"pic1"] {
+    for chunk in [ll.as_bytes(), clang_args(tail_calls).join(" ").as_bytes(), ld.as_bytes(), b"pic1"] {
         for &x in chunk {
             a = (a ^ x as u64).wrapping_mul(0x0000_0100_0000_01B3);
             b = (b.rotate_left(5) ^ x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -349,6 +355,8 @@ struct Emitter<'a> {
     consts: std::collections::HashMap<u32, u32>,
     /// TBAA tag of each CPU-block pointer (see tbaa_tags)
     cpu_tags: std::collections::HashMap<String, u32>,
+    /// bounded-stack mode: estimated native frame size (see wasm::frame_cost)
+    cost: u32,
 }
 
 impl<'a> Emitter<'a> {
@@ -368,7 +376,8 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
-        Emitter { f, o, s: String::new(), t: 0, live_in, modified, consts, cpu_tags: std::collections::HashMap::new() }
+        let cost = if o.tail_calls { 0 } else { crate::wasm::frame_cost(f, o) };
+        Emitter { f, o, s: String::new(), t: 0, live_in, modified, consts, cpu_tags: std::collections::HashMap::new(), cost }
     }
 
     fn l(&mut self, line: &str) {
@@ -455,6 +464,30 @@ impl<'a> Emitter<'a> {
 
     /// Tail call the function for the guest address in "a" (an i32 operand).
     fn tail_to(&mut self, a: &str) {
+        if !self.o.tail_calls {
+            // bounded-stack mode: past the limit return the address (the
+            // dispatcher continues there), else call it and return its result
+            let p = self.cpu_ptr(abi::CPU_STACK);
+            let s = self.tmp();
+            self.l(&format!("{s} = load i32, ptr {p}, align 4"));
+            let over = self.tmp();
+            self.l(&format!("{over} = icmp sgt i32 {s}, {}", abi::STACK_LIMIT));
+            let (unw, go) = (self.fresh("unw"), self.fresh("go"));
+            self.l(&format!("br i1 {over}, label %{unw}, label %{go}"));
+            self.label(&unw);
+            self.l(&format!("ret i32 {a}"));
+            self.label(&go);
+            self.stack_adjust(self.cost as i32);
+            let idx = self.tmp();
+            self.l(&format!("{idx} = call i32 @lk(i32 {a})"));
+            let fp = self.tmp();
+            self.l(&format!("{fp} = inttoptr i32 {idx} to ptr"));
+            let r = self.tmp();
+            self.l(&format!("{r} = call i32 {fp}(i32 %cpu)"));
+            self.stack_adjust(-(self.cost as i32));
+            self.l(&format!("ret i32 {r}"));
+            return;
+        }
         let idx = self.tmp();
         self.l(&format!("{idx} = call i32 @lk(i32 {a})"));
         let fp = self.tmp();
@@ -462,6 +495,48 @@ impl<'a> Emitter<'a> {
         let r = self.tmp();
         self.l(&format!("{r} = musttail call i32 {fp}(i32 %cpu)"));
         self.l(&format!("ret i32 {r}"));
+    }
+    /// cpu.stack += delta
+    fn stack_adjust(&mut self, delta: i32) {
+        let p = self.cpu_ptr(abi::CPU_STACK);
+        let s = self.tmp();
+        self.l(&format!("{s} = load i32, ptr {p}, align 4"));
+        let n = self.tmp();
+        self.l(&format!("{n} = add i32 {s}, {delta}"));
+        self.l(&format!("store i32 {n}, ptr {p}, align 4"));
+    }
+    /// Bounded-stack mode's call of table index "idx": accounted in
+    /// cpu.stack, past the limit through rt_yield on a fresh stack (CPU_HOP).
+    fn bounded_call(&mut self, idx: &str) -> String {
+        self.stack_adjust(self.cost as i32);
+        let p = self.cpu_ptr(abi::CPU_STACK);
+        let s = self.tmp();
+        self.l(&format!("{s} = load i32, ptr {p}, align 4"));
+        let over = self.tmp();
+        self.l(&format!("{over} = icmp sgt i32 {s}, {}", abi::STACK_LIMIT));
+        let (hop, dir, join) = (self.fresh("hop"), self.fresh("dir"), self.fresh("join"));
+        self.l(&format!("br i1 {over}, label %{hop}, label %{dir}"));
+        self.label(&hop);
+        let h = self.tmp();
+        self.l(&format!("{h} = add i32 {idx}, 1"));
+        let hp = self.cpu_ptr(abi::CPU_HOP);
+        self.l(&format!("store i32 {h}, ptr {hp}, align 4"));
+        self.l("call void @rt_yield(i32 %cpu)");
+        let rp = self.cpu_ptr(abi::CPU_HOP_RET);
+        let r1 = self.tmp();
+        self.l(&format!("{r1} = load i32, ptr {rp}, align 4"));
+        self.l(&format!("br label %{join}"));
+        self.label(&dir);
+        let fp = self.tmp();
+        self.l(&format!("{fp} = inttoptr i32 {idx} to ptr"));
+        let r2 = self.tmp();
+        self.l(&format!("{r2} = call i32 {fp}(i32 %cpu)"));
+        self.l(&format!("br label %{join}"));
+        self.label(&join);
+        let r = self.tmp();
+        self.l(&format!("{r} = phi i32 [ {r1}, %{hop} ], [ {r2}, %{dir} ]"));
+        self.stack_adjust(-(self.cost as i32));
+        r
     }
     fn exit_to_const(&mut self, a: u32) {
         self.store_all();
@@ -567,10 +642,15 @@ impl<'a> Emitter<'a> {
                 };
                 let idx = self.tmp();
                 self.l(&format!("{idx} = call i32 @lk(i32 {a})"));
-                let fp = self.tmp();
-                self.l(&format!("{fp} = inttoptr i32 {idx} to ptr"));
-                let r = self.tmp();
-                self.l(&format!("{r} = call i32 {fp}(i32 %cpu)"));
+                let r = if self.o.tail_calls {
+                    let fp = self.tmp();
+                    self.l(&format!("{fp} = inttoptr i32 {idx} to ptr"));
+                    let r = self.tmp();
+                    self.l(&format!("{r} = call i32 {fp}(i32 %cpu)"));
+                    r
+                } else {
+                    self.bounded_call(&idx)
+                };
                 let live = self.live_in.get(ret).copied().unwrap_or(opt::ALL);
                 self.load_state(live);
                 let ne = self.tmp();

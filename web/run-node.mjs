@@ -11,6 +11,9 @@ const opt = Object.fromEntries(process.argv.slice(4).map(a => a.replace(/^--/, '
 const seconds = Number(opt.seconds ?? 20);
 
 const wasm = await init({ module_or_path: fs.readFileSync(new URL('./pkg/popcap_web_bg.wasm', import.meta.url)) });
+// --notail: Safari's bounded-stack code (no tail calls); pair with
+// --wasm-stack-switching-stack-size=400 to match its JSPI stacks
+if (opt.notail) rt.rt_set_tail_calls(false);
 const suspenders = {
   wait: new WebAssembly.Suspending(rt.rt_wait),
   yield_: new WebAssembly.Suspending(rt.rt_yield),

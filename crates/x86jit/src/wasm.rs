@@ -89,6 +89,20 @@ pub fn emit_module(f: &Function, opts: &Options) -> Vec<u8> {
     m.finish()
 }
 
+/// Estimated native frame size of a function with these locals (JavaScriptCore
+/// gives every local a slot of 8 bytes, 16 for v128, plus about 128 bytes of
+/// frame overhead and spills).
+fn frame_cost_of(locals: &[(u32, ValType)]) -> u32 {
+    let n = |t: ValType| locals.iter().filter(|l| l.1 == t).map(|l| l.0).sum::<u32>();
+    128 + 8 * (1 + n(ValType::I32) + n(ValType::I64) + n(ValType::F64)) + 16 * n(ValType::V128)
+}
+
+/// Estimated native frame size of the tier-1 code of "f" (bounded-stack mode
+/// charges tier-2 code of the same function as much).
+pub fn frame_cost(f: &Function, opts: &Options) -> u32 {
+    Emitter::new(f, opts).frame_cost
+}
+
 /// (addr) -> table index: probe the runtime's direct-mapped cache inline and
 /// only call the runtime's lookup on a miss.
 fn lookup_probe(cache: u32) -> WFunc {
@@ -146,6 +160,8 @@ struct Emitter<'a> {
     extra: u32,
     cur: u32,
     locals: Vec<(u32, ValType)>,
+    /// estimated native frame size (bytes) for bounded-stack mode
+    frame_cost: u32,
     /// blocks in index order
     blocks: Vec<&'a Block>,
     /// structured control flow (reducible functions), else the dispatch loop
@@ -171,7 +187,15 @@ struct Structure {
     merge: Vec<bool>,
     /// dominator-tree children that are merge nodes, highest reverse postorder first
     merge_children: Vec<Vec<usize>>,
+    /// how deep the emitter recurses (do_tree, node_within, block_code and
+    /// goto frames along the deepest dominator-tree path)
+    nesting: usize,
 }
+
+/// Bounded-stack mode: functions whose structured emission would recurse
+/// deeper than this many emitter frames use the dispatch loop instead (the
+/// compiler runs on the guest thread's small JSPI stack).
+const MAX_NESTING: usize = 300;
 
 /// Intra-function successor block indexes of a terminator (with duplicates).
 fn successors(t: &Term, index: &BTreeMap<u32, u32>) -> Vec<usize> {
@@ -287,7 +311,16 @@ fn structure(f: &Function, index: &BTreeMap<u32, u32>) -> Option<Structure> {
     for c in &mut merge_children {
         c.sort_by_key(|&b| std::cmp::Reverse(rpo[b]));
     }
-    Some(Structure { rpo, loop_header, merge, merge_children })
+    let mut depth = vec![0usize; n];
+    depth[entry] = 3;
+    for &b in &order[1..] {
+        let p = idom[b];
+        if p != usize::MAX {
+            depth[b] = depth[p] + 3 + merge_children[p].len();
+        }
+    }
+    let nesting = depth.into_iter().max().unwrap_or(0);
+    Some(Structure { rpo, loop_header, merge, merge_children, nesting })
 }
 
 const CPU: u32 = 0;
@@ -374,6 +407,7 @@ impl<'a> Emitter<'a> {
         let v128_start = f64_start + max_slots[2];
         let base = [i32_values, i64_start + 2, f64_start, v128_start];
         let local_of: Vec<u32> = slot_of.into_iter().map(|(t, s)| base[t] + s).collect();
+        let frame_cost = frame_cost_of(&locals);
         Emitter {
             f,
             opts,
@@ -391,6 +425,7 @@ impl<'a> Emitter<'a> {
             extra: 0,
             cur: 0,
             locals,
+            frame_cost,
             blocks: f.blocks.values().collect(),
             structured: None,
             ctx: Vec::new(),
@@ -485,10 +520,85 @@ impl<'a> Emitter<'a> {
     }
     fn exit_to_const(&mut self, a: u32) {
         self.store_all();
-        self.e(I::LocalGet(CPU));
         self.e(I::I32Const(a as i32));
+        self.transfer();
+    }
+
+    /// Continue at the function for the guest address on the operand stack
+    /// (the state is stored): a tail call; in bounded-stack mode a call whose
+    /// result is returned, or past the stack limit the address itself, so
+    /// the dispatcher continues there with this thread's native stack unwound.
+    fn transfer(&mut self) {
+        self.e(I::LocalSet(self.tmp));
+        if self.opts.tail_calls {
+            self.e(I::LocalGet(CPU));
+            self.e(I::LocalGet(self.tmp));
+            self.e(I::Call(self.lk()));
+            self.e(I::ReturnCallIndirect { type_index: TY_FN, table_index: 0 });
+            return;
+        }
+        self.e(I::LocalGet(CPU));
+        self.e(I::I32Load(mem(abi::CPU_STACK as u64, 2)));
+        self.e(I::I32Const(abi::STACK_LIMIT));
+        self.e(I::I32GtS);
+        self.e(I::If(BlockType::Empty));
+        self.e(I::LocalGet(self.tmp));
+        self.e(I::Return);
+        self.e(I::End);
+        self.stack_adjust(self.frame_cost as i32);
+        self.e(I::LocalGet(CPU));
+        self.e(I::LocalGet(self.tmp));
         self.e(I::Call(self.lk()));
-        self.e(I::ReturnCallIndirect { type_index: TY_FN, table_index: 0 });
+        self.e(I::CallIndirect { type_index: TY_FN, table_index: 0 });
+        self.e(I::LocalSet(self.tmp));
+        self.stack_adjust(-(self.frame_cost as i32));
+        self.e(I::LocalGet(self.tmp));
+        self.e(I::Return);
+    }
+
+    /// cpu.stack += delta
+    fn stack_adjust(&mut self, delta: i32) {
+        self.e(I::LocalGet(CPU));
+        self.e(I::LocalGet(CPU));
+        self.e(I::I32Load(mem(abi::CPU_STACK as u64, 2)));
+        self.e(I::I32Const(delta));
+        self.e(I::I32Add);
+        self.e(I::I32Store(mem(abi::CPU_STACK as u64, 2)));
+    }
+
+    /// Bounded-stack mode: call the target with this frame accounted in
+    /// cpu.stack; past the limit through "yield_", which runs it on a fresh
+    /// stack (CPU_HOP). The result goes to tmp.
+    fn bounded_call(&mut self, target: &CallTarget) {
+        let idx = self.tmp + 1;
+        match target {
+            CallTarget::Direct(a) => self.e(I::I32Const(*a as i32)),
+            CallTarget::Indirect(v) => self.get(*v),
+        }
+        self.e(I::Call(self.lk()));
+        self.e(I::LocalSet(idx));
+        self.stack_adjust(self.frame_cost as i32);
+        self.e(I::LocalGet(CPU));
+        self.e(I::I32Load(mem(abi::CPU_STACK as u64, 2)));
+        self.e(I::I32Const(abi::STACK_LIMIT));
+        self.e(I::I32GtS);
+        self.e(I::If(BlockType::Result(ValType::I32)));
+        self.e(I::LocalGet(CPU));
+        self.e(I::LocalGet(idx));
+        self.e(I::I32Const(1));
+        self.e(I::I32Add);
+        self.e(I::I32Store(mem(abi::CPU_HOP as u64, 2)));
+        self.e(I::LocalGet(CPU));
+        self.e(I::Call(F_YIELD));
+        self.e(I::LocalGet(CPU));
+        self.e(I::I32Load(mem(abi::CPU_HOP_RET as u64, 2)));
+        self.e(I::Else);
+        self.e(I::LocalGet(CPU));
+        self.e(I::LocalGet(idx));
+        self.e(I::CallIndirect { type_index: TY_FN, table_index: 0 });
+        self.e(I::End);
+        self.e(I::LocalSet(self.tmp));
+        self.stack_adjust(-(self.frame_cost as i32));
     }
 
     fn guest_mem(&mut self, addr: V, off: u32) -> MemArg {
@@ -523,7 +633,7 @@ impl<'a> Emitter<'a> {
         self.count_hot();
         let entry_live = self.live_in[&self.f.entry];
         self.load_state(entry_live);
-        if let Some(s) = structure(self.f, &self.index) {
+        if let Some(s) = structure(self.f, &self.index).filter(|s| self.opts.tail_calls || s.nesting <= MAX_NESTING) {
             // structured control flow ("Beyond Relooper", Ramsey 2022)
             self.structured = Some(s);
             let entry = self.index[&self.f.entry] as usize;
@@ -751,14 +861,18 @@ impl<'a> Emitter<'a> {
                         self.store_state(m);
                     }
                 }
-                self.e(I::LocalGet(CPU));
-                match target {
-                    CallTarget::Direct(a) => self.e(I::I32Const(*a as i32)),
-                    CallTarget::Indirect(v) => self.get(*v),
+                if self.opts.tail_calls {
+                    self.e(I::LocalGet(CPU));
+                    match target {
+                        CallTarget::Direct(a) => self.e(I::I32Const(*a as i32)),
+                        CallTarget::Indirect(v) => self.get(*v),
+                    }
+                    self.e(I::Call(self.lk()));
+                    self.e(I::CallIndirect { type_index: TY_FN, table_index: 0 });
+                    self.e(I::LocalSet(self.tmp));
+                } else {
+                    self.bounded_call(target);
                 }
-                self.e(I::Call(self.lk()));
-                self.e(I::CallIndirect { type_index: TY_FN, table_index: 0 });
-                self.e(I::LocalSet(self.tmp));
                 // the callee may have changed any register; flags only matter for asm helpers
                 let live = self.live_in.get(ret).copied().unwrap_or(opt::ALL);
                 self.load_state(live);
@@ -787,10 +901,8 @@ impl<'a> Emitter<'a> {
             Term::Exit(a) => self.exit_to_const(*a),
             Term::JumpInd(v) => {
                 self.store_all();
-                self.e(I::LocalGet(CPU));
                 self.get(*v);
-                self.e(I::Call(self.lk()));
-                self.e(I::ReturnCallIndirect { type_index: TY_FN, table_index: 0 });
+                self.transfer();
             }
         }
     }
@@ -1078,11 +1190,7 @@ impl<'a> Emitter<'a> {
                 self.e(I::I32Const(*addr as i32));
                 self.e(I::I32Const(0));
                 self.e(I::Call(F_HELPER));
-                self.e(I::LocalSet(self.tmp));
-                self.e(I::LocalGet(CPU));
-                self.e(I::LocalGet(self.tmp));
-                self.e(I::Call(self.lk()));
-                self.e(I::ReturnCallIndirect { type_index: TY_FN, table_index: 0 });
+                self.transfer();
                 self.e(I::End);
             }
             Inst::StrOp { kind, width, rep, fs_src } => self.strop(*kind, *width, *rep, *fs_src),
@@ -1120,10 +1228,8 @@ impl<'a> Emitter<'a> {
         // hit (helper returned 1): leave the function and continue at the next instruction
         self.e(I::If(BlockType::Empty));
         self.store_state(opt::ALL);
-        self.e(I::LocalGet(CPU));
         self.e(I::I32Const(next as i32));
-        self.e(I::Call(self.lk()));
-        self.e(I::ReturnCallIndirect { type_index: TY_FN, table_index: 0 });
+        self.transfer();
         self.e(I::End);
         self.e(I::End);
     }
@@ -1569,8 +1675,10 @@ pub fn emit_dispatcher_module() -> Vec<u8> {
     types.ty().function([ValType::I32, ValType::I32], [ValType::I32]); // type 4
     let mut funcs = FunctionSection::new();
     funcs.function(4);
+    funcs.function(4);
     let mut exports = ExportSection::new();
     exports.export("run", ExportKind::Func, F_SELF);
+    exports.export("call", ExportKind::Func, F_SELF + 1);
     let mut f = WFunc::new([]);
     // loop { eip = table[lookup(eip)](cpu); if stop(eip) return eip }
     f.instruction(&I::Loop(BlockType::Empty));
@@ -1595,6 +1703,29 @@ pub fn emit_dispatcher_module() -> Vec<u8> {
     f.instruction(&I::End);
     let mut code = CodeSection::new();
     code.function(&f);
+    // call(cpu, idx): bounded-stack mode's hop target, run through
+    // WebAssembly.promising on a fresh stack: table[idx](cpu) with the
+    // stack estimate starting at zero; the result also goes to CPU_HOP_RET.
+    let mut c = WFunc::new([(1, ValType::I32)]);
+    c.instruction(&I::LocalGet(0));
+    c.instruction(&I::I32Load(mem(abi::CPU_STACK as u64, 2)));
+    c.instruction(&I::LocalSet(2));
+    c.instruction(&I::LocalGet(0));
+    c.instruction(&I::I32Const(0));
+    c.instruction(&I::I32Store(mem(abi::CPU_STACK as u64, 2)));
+    c.instruction(&I::LocalGet(0));
+    c.instruction(&I::LocalGet(1));
+    c.instruction(&I::CallIndirect { type_index: TY_FN, table_index: 0 });
+    c.instruction(&I::LocalSet(1));
+    c.instruction(&I::LocalGet(0));
+    c.instruction(&I::LocalGet(1));
+    c.instruction(&I::I32Store(mem(abi::CPU_HOP_RET as u64, 2)));
+    c.instruction(&I::LocalGet(0));
+    c.instruction(&I::LocalGet(2));
+    c.instruction(&I::I32Store(mem(abi::CPU_STACK as u64, 2)));
+    c.instruction(&I::LocalGet(1));
+    c.instruction(&I::End);
+    code.function(&c);
     m.section(&types);
     m.section(&imp);
     m.section(&funcs);

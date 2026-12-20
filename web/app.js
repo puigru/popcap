@@ -282,6 +282,7 @@ async function launch(bytes, entry, report) {
     gpu: gpu3d,
     gpuStats: params.has('gpustats'),
     screenSize: desktopSize(),
+    tailCalls: params.has('tailcalls') ? params.get('tailcalls') !== '0' : null,
     onGpuFrame: framePresented,
     onLog: (s) => {
       const line = ((performance.now() - t0) / 1000).toFixed(2).padStart(7) + ' ' + s;

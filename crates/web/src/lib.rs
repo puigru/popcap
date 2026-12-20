@@ -49,6 +49,8 @@ struct Glue {
     slice_start: f64,
     callbacks: Object,
     finished: bool,
+    /// WebAssembly.promising(dispatcher.call): bounded-stack mode's hop to a fresh stack
+    hop_call: Function,
     /// MessageChannel port: posting to it runs tick() as an unclamped macrotask
     wake_port: JsValue,
     /// when the scheduler last went through setTimeout (let timers, input,
@@ -58,6 +60,8 @@ struct Glue {
 
 thread_local! {
     static GLUE: RefCell<Option<Glue>> = const { RefCell::new(None) };
+    /// x86jit::Options::tail_calls for the next process (rt_set_tail_calls)
+    static TAIL_CALLS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 fn glue<R>(f: impl FnOnce(&mut Glue) -> R) -> R {
@@ -266,6 +270,20 @@ pub fn rt_wait(cpu: u32) -> Promise {
 /// Wrapped in WebAssembly.Suspending: the instruction budget ran out.
 #[wasm_bindgen]
 pub fn rt_yield(cpu: u32) -> JsValue {
+    // bounded-stack mode: a call past the stack limit (x86jit::abi::CPU_HOP)
+    // runs on a fresh stack. It starts from a microtask, off the suspended
+    // stack: JavaScriptCore would otherwise keep using that stack.
+    let hop_ptr = (cpu + x86jit::abi::CPU_HOP) as usize as *mut u32;
+    let hop = unsafe { *hop_ptr };
+    if hop != 0 {
+        unsafe { *hop_ptr = 0 };
+        let call = glue(|g| g.hop_call.clone());
+        let start = Closure::once_into_js(move |_: JsValue| call.call2(&JsValue::NULL, &cpu.into(), &(hop - 1).into()).unwrap_or(JsValue::UNDEFINED));
+        // Promise.then with the JS function (once_into_js frees it after the call)
+        let p: JsValue = Promise::resolve(&JsValue::UNDEFINED).into();
+        let then: Function = get(&p, "then").unchecked_into();
+        return then.call1(&p, &start).unwrap_or(JsValue::UNDEFINED);
+    }
     let now = perf_now();
     let (start, shared_quantum) = glue(|g| (g.slice_start, g.shared_quantum));
     // Alone, a thread runs 12 ms slices. When other threads are ready too
@@ -520,6 +538,7 @@ pub fn rt_init(suspenders: JsValue, callbacks: JsValue) -> Result<(), JsValue> {
             slice_start: 0.0,
             callbacks: callbacks.unchecked_into(),
             finished: false,
+            hop_call: Function::new_no_args(""),
             wake_port: JsValue::UNDEFINED,
             last_macrotask: 0.0,
         })
@@ -544,7 +563,12 @@ pub fn rt_init(suspenders: JsValue, callbacks: JsValue) -> Result<(), JsValue> {
     // the per-thread dispatcher
     let exports = WebHost.instantiate(&x86jit::wasm::emit_dispatcher_module()).map_err(|e| JsValue::from_str(&e))?;
     let run: Function = get(&exports, "run").dyn_into()?;
-    glue(|g| g.run = run);
+    let call: JsValue = get(&exports, "call");
+    let hop_call: Function = glue(|g| g.promising.call1(&JsValue::NULL, &call)).map_err(|e| e)?.dyn_into()?;
+    glue(|g| {
+        g.run = run;
+        g.hop_call = hop_call;
+    });
     Ok(())
 }
 
@@ -552,6 +576,15 @@ pub fn rt_init(suspenders: JsValue, callbacks: JsValue) -> Result<(), JsValue> {
 #[wasm_bindgen]
 pub fn rt_new_process(game_dir: &str) {
     emu::process::install(Emu::new(Box::new(WebHost), emu::vfs::Vfs::new(game_dir)));
+    with(|e| e.tail_calls = TAIL_CALLS.with(|t| t.get()));
+}
+
+/// Off on JavaScriptCore (Safari, every iOS browser): generated code then
+/// leaves functions without tail calls and bounds its native stack (see
+/// x86jit::Options::tail_calls). Call before rt_new_process.
+#[wasm_bindgen]
+pub fn rt_set_tail_calls(on: bool) {
+    TAIL_CALLS.with(|t| t.set(on));
 }
 
 #[wasm_bindgen]
@@ -707,7 +740,8 @@ pub fn rt_frame() {
 /// source hash): embeddings keep one cache per game executable and version.
 #[wasm_bindgen]
 pub fn rt_code_cache_version() -> String {
-    x86jit::SOURCE_HASH.to_string()
+    let mode = if TAIL_CALLS.with(|t| t.get()) { "" } else { "-bounded" };
+    format!("{}{mode}", x86jit::SOURCE_HASH)
 }
 
 /// Changes whenever the game may have changed its cursor: poll it each frame
@@ -781,7 +815,7 @@ pub fn rt_tier2_done(addr: u32, module_bytes: &[u8], ms: f64) {
 pub fn tier2_toolchain() -> JsValue {
     let o = Object::new();
     let clang = Array::new();
-    for a in x86jit::llvm::CLANG_ARGS {
+    for a in x86jit::llvm::clang_args(TAIL_CALLS.with(|t| t.get())) {
         clang.push(&JsValue::from_str(a));
     }
     let ld = Array::new();

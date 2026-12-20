@@ -9,6 +9,14 @@ export function jspiSupported() {
   return typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function';
 }
 
+/// JavaScriptCore (Safari, and every browser on iOS) crashes on wasm tail
+/// calls into other module instances and gives JSPI stacks about 400 KB:
+/// the recompiler then emits bounded-stack code (x86jit Options::tail_calls).
+export function isJavaScriptCore() {
+  const ua = globalThis.navigator?.userAgent ?? '';
+  return /AppleWebKit/.test(ua) && !/Chrome\/|Chromium\//.test(ua);
+}
+
 /// Tier 2 (LLVM) runs in a worker; functions whose hot counter (calls + loop
 /// iterations) reaches this value are recompiled there in the background.
 export const TIER2_THRESHOLD = 5000;
@@ -17,8 +25,10 @@ export const TIER2_THRESHOLD = 5000;
 export const TIER2_START_DELAY_MS = 20000;
 
 // gpu: Direct3D on the GPU (gpu3d.js), with onGpuFrame(w, h) for frames it presents
-export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tier2 = true, sound = true, gpu = null, gpuStats = false, screenSize = null, onLog, onPresent, onGpuFrame, onPersist, onExit }) {
+// tailCalls: null picks by engine (off on JavaScriptCore)
+export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tier2 = true, sound = true, gpu = null, gpuStats = false, screenSize = null, tailCalls = null, onLog, onPresent, onGpuFrame, onPersist, onExit }) {
   const wasm = await init();
+  rt.rt_set_tail_calls(tailCalls ?? !isJavaScriptCore());
   const jobs = new Map();
   let worker = null;
   let seq = 0;

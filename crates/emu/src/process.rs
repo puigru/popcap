@@ -102,6 +102,9 @@ pub struct Emu {
     pub rand_state: u32,
     pub trace_ring: Vec<(u32, Vec<u32>)>,
     pub trace_blocks: bool,
+    /// Generated code leaves functions by tail call (x86jit::Options::tail_calls);
+    /// off on JavaScriptCore.
+    pub tail_calls: bool,
     /// functions whose callers read the flags they return (hand-written asm)
     pub flag_return: HashSet<u32>,
     /// one byte per guest page: 1 if a translation covers code on it
@@ -275,6 +278,7 @@ impl Emu {
             rand_state: 1,
             trace_ring: Vec::new(),
             trace_blocks: false,
+            tail_calls: true,
             flag_return: HashSet::new(),
             code_pages: vec![0u8; (GUEST_SIZE / 0x1000) as usize],
             fn_ranges: FastMap::default(),
@@ -538,7 +542,7 @@ impl Emu {
                 (0x1000..0x1006).contains(&addr)
             }
         }
-        let opts = x86jit::Options { guest_base: 0, ..Default::default() };
+        let opts = x86jit::Options { guest_base: 0, tail_calls: self.tail_calls, ..Default::default() };
         let (wasm, _) = x86jit::compile_wasm(&Ret1(ret), 0x1000, &opts)?;
         self.host.install_function(&wasm)
     }
@@ -555,6 +559,7 @@ impl Emu {
             no_opt: self.no_opt_for(addr),
             tier_counter: None,
             inline: !self.trace_api.contains("noinline"),
+            tail_calls: self.tail_calls,
         };
         // hot counter for tiering up (not for self-modifying code or traced runs)
         if self.tier2_threshold > 0 && opts.smc_bitmap.is_none() && !opts.trace_blocks && !self.tier2_done.contains(&addr) {
@@ -697,6 +702,7 @@ impl Emu {
             no_opt: self.no_opt_for(addr),
             tier_counter: None,
             inline: !self.trace_api.contains("noinline"),
+            tail_calls: self.tail_calls,
         }
     }
 
@@ -709,7 +715,7 @@ impl Emu {
         let f = x86jit::translate(&src, addr, &opts).ok()?;
         let name = format!("x86_{addr:08x}");
         let ll = x86jit::llvm::emit_module(&[(name.as_str(), &f)], &opts);
-        Some((x86jit::llvm::module_key(&ll), ll, f, src.ranges()))
+        Some((x86jit::llvm::module_key(&ll, self.tail_calls), ll, f, src.ranges()))
     }
 
     /// A private linear-memory region for a tier-2 module's data and stack.

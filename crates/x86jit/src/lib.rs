@@ -106,6 +106,12 @@ pub struct Options {
     /// Inline small leaf functions at direct call sites (see [inline]).
     /// Not used together with self-modifying-code checks.
     pub inline: bool,
+    /// Leave a function by tail call (return_call_indirect). Off: bounded-stack
+    /// mode for JavaScriptCore, which crashes on tail calls into other module
+    /// instances and gives JSPI stacks about 400 KB. Jumps out of a function
+    /// then call and return, calls account their frames in CPU_STACK, and past
+    /// abi::STACK_LIMIT calls hop to a fresh stack and jumps unwind.
+    pub tail_calls: bool,
 }
 
 impl Default for Options {
@@ -120,6 +126,7 @@ impl Default for Options {
             no_opt: false,
             tier_counter: None,
             inline: true,
+            tail_calls: true,
         }
     }
 }
