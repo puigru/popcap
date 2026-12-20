@@ -1,0 +1,12 @@
+{
+  "name": "popcap-teaser",
+  "private": true,
+  "type": "module",
+  "description": "The PopCap Arcade teaser, rendered in code (see README.md)",
+  "scripts": {
+    "teaser": "node make.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "^26.3.0"
+  }
+}

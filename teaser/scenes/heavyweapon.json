@@ -10,9 +10,9 @@
   "bot": "heavyweapon/bot.mjs",
   "botTimeline": "heavyweapon/moves.input",
   "botFrom": 44,
-  "botUntil": 64,
+  "botUntil": 67,
   "clip": {
-    "start": 55.5,
-    "seconds": 8
+    "start": 55.0,
+    "seconds": 12.0
   }
 }

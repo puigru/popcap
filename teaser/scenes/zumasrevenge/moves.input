@@ -1,0 +1,118 @@
+# recorded by capture.mjs --record with zumasrevenge/bot.mjs (frames at 60 fps)
+f3480 move 401 62    # shoot colour 2 at a group of 35
+f3484 down 401 62
+f3487 up 401 62
+f3498 move 749 411    # shoot colour 0 at a group of 24
+f3502 down 749 411
+f3505 up 749 411
+f3516 move 337 66    # shoot colour 2 at a group of 42
+f3520 down 337 66
+f3523 up 337 66
+f3534 move 233 540    # shoot colour 1 at a group of 21
+f3538 down 233 540
+f3541 up 233 540
+f3552 move 333 562    # shoot colour 3 at a group of 14
+f3556 down 333 562
+f3559 up 333 562
+f3570 move 666 515    # shoot colour 2 at a group of 35
+f3574 down 666 515
+f3577 up 666 515
+f3588 move 223 536    # shoot colour 1 at a group of 34
+f3592 down 223 536
+f3595 up 223 536
+f3606 move 425 567    # shoot colour 0 at a group of 27
+f3610 down 425 567
+f3613 up 425 567
+f3624 move 527 559    # shoot colour 1 at a group of 36
+f3628 down 527 559
+f3631 up 527 559
+f3642 move 149 498    # shoot colour 2 at a group of 24
+f3646 down 149 498
+f3649 up 149 498
+f3660 move 759 285    # shoot colour 3 at a group of 33
+f3664 down 759 285
+f3667 up 759 285
+f3678 move 701 108    # shoot colour 0 at a group of 39
+f3682 down 701 108
+f3685 up 701 108
+f3696 move 752 240    # shoot colour 3 at a group of 26
+f3700 down 752 240
+f3703 up 752 240
+f3714 move 738 120    # shoot colour 2 at a group of 30
+f3718 down 738 120
+f3721 up 738 120
+f3732 move 241 83    # shoot colour 1 at a group of 45
+f3736 down 241 83
+f3739 up 241 83
+f3750 move 62 394    # shoot colour 3 at a group of 18
+f3754 down 62 394
+f3757 up 62 394
+f3768 move 208 93    # shoot colour 1 at a group of 64
+f3772 down 208 93
+f3775 up 208 93
+f3786 move 450 62    # shoot colour 2 at a group of 36
+f3790 down 450 62
+f3793 up 450 62
+f3804 move 165 509    # shoot colour 1 at a group of 21
+f3808 down 165 509
+f3811 up 165 509
+f3822 move 165 509    # shoot colour 1 at a group of 19
+f3826 down 165 509
+f3829 up 165 509
+f3840 move 137 489    # shoot colour 0 at a group of 52
+f3844 down 137 489
+f3847 up 137 489
+f3858 move 71 412    # shoot colour 3 at a group of 50
+f3862 down 71 412
+f3865 up 71 412
+f3876 move 738 120    # shoot colour 2 at a group of 48
+f3880 down 738 120
+f3883 up 738 120
+f3894 move 46 348    # shoot colour 1 at a group of 25
+f3898 down 46 348
+f3901 up 46 348
+f3912 move 742 122    # shoot colour 2 at a group of 89
+f3916 down 742 122
+f3919 up 742 122
+f3930 move 558 71    # shoot colour 1 at a group of 40
+f3934 down 558 71
+f3937 up 558 71
+f3948 move 746 123    # shoot colour 1 at a group of 100
+f3952 down 746 123
+f3955 up 746 123
+f3966 move 732 118    # shoot colour 1 at a group of 90
+f3970 down 732 118
+f3973 up 732 118
+f3984 move 590 77    # shoot colour 3 at a group of 80
+f3988 down 590 77
+f3991 up 590 77
+f4002 move 703 109    # shoot colour 1 at a group of 109
+f4006 down 703 109
+f4009 up 703 109
+f4020 move 754 125    # shoot colour 0 at a group of 0
+f4024 down 754 125
+f4027 up 754 125
+f4038 down 400 300    # swap: the next ball has a match
+f4041 up 400 300
+f4050 move 453 62    # shoot colour 3 at a group of 57
+f4054 down 453 62
+f4057 up 453 62
+f4068 move 487 63    # shoot colour 1 at a group of 88
+f4072 down 487 63
+f4075 up 487 63
+f4086 move 487 63    # shoot colour 1 at a group of 134
+f4090 down 487 63
+f4093 up 487 63
+f4104 move 391 62    # shoot colour 3 at a group of 132
+f4108 down 391 62
+f4111 up 391 62
+f4122 move 421 62    # shoot colour 3 at a group of 132
+f4126 down 421 62
+f4129 up 421 62
+f4140 move 451 62    # shoot colour 3 at a group of 300
+f4144 down 451 62
+f4147 up 451 62
+f4158 move 481 63    # shoot colour 3 at a group of 300
+f4160 mark impact
+f4162 down 481 63
+f4165 up 481 63

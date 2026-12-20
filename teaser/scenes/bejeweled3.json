@@ -6,9 +6,9 @@
   "bot": "bejeweled3/bot.mjs",
   "botTimeline": "bejeweled3/moves.input",
   "botFrom": 17.4,
-  "botUntil": 25,
+  "botUntil": 26.6,
   "clip": {
-    "start": 17.6,
-    "seconds": 7.4
+    "start": 17.0,
+    "seconds": 9.6
   }
 }

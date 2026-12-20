@@ -554,4 +554,4 @@ const autoEntry = catalog.find((e) => e.installer === auto);
 if (autoEntry) play(autoEntry);
 else $('#scene').focus();
 // for tests and the console
-window.arcade = { play: (installer) => play(catalog.find((e) => e.installer === installer)), flow: () => flow };
+window.arcade = { play: (installer) => play(catalog.find((e) => e.installer === installer)), flow: () => flow, games: () => games };

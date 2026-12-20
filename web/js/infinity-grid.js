@@ -152,8 +152,11 @@ export function createInfinityGrid(scene, { onFocus, onActivate }) {
     raf = moving ? requestAnimationFrame(tick) : 0;
   }
   function kick() {
+    if (manual) return;
     if (!raf) { last = performance.now(); raf = requestAnimationFrame(tick); }
   }
+  // stepped time (the teaser's renderer): the animation advances only by step()
+  let manual = false;
   function goTo(c, r, instant = false) {
     [tx, ty] = nearest(c, r);
     if (instant) { cx = tx; cy = ty; }
@@ -261,6 +264,10 @@ export function createInfinityGrid(scene, { onFocus, onActivate }) {
     home() { if (n()) this.focusData(items[shown[0]].data); },
     end() { if (n()) this.focusData(items[shown[n() - 1]].data); },
     activate() { const f = this.focused; if (f) onActivate(f); },
+    /** Drive the animation by hand: step(ms) advances it by exactly ms. */
+    manualClock() { manual = true; if (raf) cancelAnimationFrame(raf); raf = 0; last = 0; },
+    step(ms) { const t = last + ms; if (!last) last = t - ms; tick(t); if (raf) { cancelAnimationFrame(raf); raf = 0; } },
+    get camera() { return { cx, cy, tx, ty }; },
     get focused() {
       if (!n()) return null;
       const [c, r] = nearest(tx, ty);

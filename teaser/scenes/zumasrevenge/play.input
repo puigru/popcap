@@ -1,3 +1,13 @@
-# Zuma's Revenge
-22 click 400 560
-23 type Joel\n
+# Zuma's Revenge: adventure, Jungle level 1 (new profile; the two tutorial
+# steps are part of the level)
+22.0 click 400 560        # title: click to continue
+23.0 type Joel\n          # new user
+33.0 click 400 400        # intro story
+35.0 click 400 400
+37.0 click 400 400
+39.0 click 400 400
+41.0 move 640 195
+41.5 click 640 195 200    # the map: jungle
+44.0 click 618 248 200    # click to enter
+54.0 click 42 262 150     # tutorial: shoot here
+56.5 click 400 300 150    # tutorial: click to play

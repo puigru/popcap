@@ -347,7 +347,7 @@ for (; f < lastFrame && !exited; f++) {
   if (peeks.has(f + 1)) shot(name + '-t' + ((f + 1) / FPS).toFixed(2));
   // the bot sees the frame just shown and schedules input for later frames
   if (bot && shown && f + 1 >= (scene.botFrom ?? 0) * FPS && f + 1 < (scene.botUntil ?? Infinity) * FPS) {
-    for (const [df, ev] of bot.step({ frame: f + 1, image: shown, mem, log }) ?? []) {
+    for (const [df, ev] of bot.step({ frame: f + 1, image: shown, mem, log, rt }) ?? []) {
       const at = f + 1 + Math.max(0, df);
       if (!pending.has(at)) pending.set(at, []);
       pending.get(at).push(ev);

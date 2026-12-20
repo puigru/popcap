@@ -2,5 +2,13 @@
   "title": "Zuma's Revenge",
   "installer": "ZumasRevengeSetup.exe",
   "screen": "1280x800",
-  "timeline": "zumasrevenge/play.input"
+  "timeline": "zumasrevenge/play.input",
+  "bot": "zumasrevenge/bot.mjs",
+  "botTimeline": "zumasrevenge/moves.input",
+  "botFrom": 58,
+  "botUntil": 73,
+  "clip": {
+    "start": 58,
+    "seconds": 15
+  }
 }
