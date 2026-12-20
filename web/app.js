@@ -305,6 +305,8 @@ async function launch(bytes, entry, report) {
       overlay('The game has exited. ' + why.split('\n')[0]);
     },
   });
+  // the runtime has its own copies of the game's files
+  game.files = null;
   window.popcap = {
     runtime, presenter, game,
     get frameW() { return frameW; }, get frameH() { return frameH; }, get presents() { return presents; },

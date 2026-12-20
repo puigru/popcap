@@ -1,23 +1,12 @@
-// Promise wrapper around the extraction worker.
-let worker;
-let seq = 0;
-const pending = new Map();
-
+// Promise wrapper around the extraction worker: one worker per installer,
+// ended afterwards (its wasm memory grew to the installer and all its files,
+// and a phone needs that memory for the game). The bytes move to the worker
+// (the caller's array is left empty).
 export function extractInstaller(bytes) {
-  if (!worker) {
-    worker = new Worker(new URL('./extract-worker.js', import.meta.url), { type: 'module' });
-    worker.onmessage = ({ data }) => {
-      const p = pending.get(data.id);
-      pending.delete(data.id);
-      if (data.ok) p.resolve(data.result); else p.reject(new Error(data.error));
-    };
-    worker.onerror = (e) => { for (const p of pending.values()) p.reject(new Error(e.message)); pending.clear(); };
-  }
-  const id = ++seq;
-  // give the worker its own copy so the caller keeps the cached bytes
-  const copy = bytes.slice();
+  const worker = new Worker(new URL('./extract-worker.js', import.meta.url), { type: 'module' });
   return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    worker.postMessage({ id, bytes: copy }, [copy.buffer]);
-  });
+    worker.onmessage = ({ data }) => (data.ok ? resolve(data.result) : reject(new Error(data.error)));
+    worker.onerror = (e) => reject(new Error(e.message));
+    worker.postMessage({ id: 1, bytes }, [bytes.buffer]);
+  }).finally(() => worker.terminate());
 }
