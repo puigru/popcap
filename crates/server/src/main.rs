@@ -1,9 +1,11 @@
 //! popcap-server: serves the web app and proxies archive.org downloads.
 //!
 //! archive.org's data nodes answer Range requests on PopCap.tar but send no
-//! CORS headers, and the in-tar viewer (view_archive.php) currently fails.
-//! The browser therefore fetches "/ia/<item>/<file>" from us with the same
-//! Range header; we forward it and stream the bytes back same-origin.
+//! CORS headers.  The browser therefore fetches "/ia/<item>/<file>" from us
+//! with the same Range header; we forward it and stream the bytes back
+//! same-origin, several ranges at once.  Without this server (a static host)
+//! the app falls back to archive.org's in-tar viewer, which sends CORS headers
+//! but ignores Range, so each installer is one slower stream.
 //!
 //! Every response carries COOP/COEP so the page is cross-origin isolated
 //! (needed for precise timers and SharedArrayBuffer).
