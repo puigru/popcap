@@ -39,6 +39,9 @@ pub struct Surface {
     pub height: u32,
     pub pitch: u32,
     pub bits: u32,
+    /// the pixels this surface allocated (0 once SetSurfaceDesc pointed it
+    /// at memory of the application, which stays the application's)
+    pub own_bits: u32,
     pub caps: u32,
     pub ck_src: Option<(u32, u32)>,
     pub ck_dst: Option<(u32, u32)>,
@@ -690,12 +693,18 @@ fn surf_vtable(e: &mut Emu) -> u32 {
                 if flags & 0x8 != 0 {
                     s.pitch = pitch;
                 }
+                let mut give_back = 0;
                 if flags & 0x800 != 0 {
                     s.bits = bits;
+                    // the memory is the application's now: ours goes back to the heap
+                    give_back = std::mem::take(&mut s.own_bits);
                 }
                 // the guest memory is the surface now
                 s.gpu.cpu_valid = true;
                 s.gpu.gpu_valid = false;
+                if give_back != 0 {
+                    e.heap.free(give_back);
+                }
                 Ret::V(DD_OK)
             }),
             ("SetPrivateData", 5, unimpl),
@@ -777,7 +786,7 @@ fn make_surface(e: &mut Emu, w: u32, h: u32, caps: u32, primary: bool, bpp: u32)
     let obj = new_object(e, vt, 16);
     let pitch = (w * bpp).div_ceil(4) * 4;
     let bits = e.alloc(pitch * h.max(1));
-    e.dd.surfaces.insert(obj, Surface { obj, width: w, height: h, pitch, bits, caps, refs: 1, primary, bpp, ..Default::default() });
+    e.dd.surfaces.insert(obj, Surface { obj, width: w, height: h, pitch, bits, own_bits: bits, caps, refs: 1, primary, bpp, ..Default::default() });
     obj
 }
 
@@ -837,7 +846,8 @@ fn dd_create_surface(e: &mut Emu, a: &Args) -> Ret {
         let ck = (e.g.u32(d + 64), e.g.u32(d + 68));
         e.dd.surfaces.get_mut(&obj).unwrap().ck_src = Some(ck);
     }
-    e.log(&format!("CreateSurface({w}x{h}x{}, caps {caps:#x}{}) -> {obj:#x}", bpp * 8, if primary { ", primary" } else { "" }));
+    let bits = e.dd.surfaces.get(&obj).map_or(0, |s| s.bits);
+    e.log(&format!("CreateSurface({w}x{h}x{}, caps {caps:#x}{}) -> {obj:#x} (pixels at {bits:#x})", bpp * 8, if primary { ", primary" } else { "" }));
     e.g.w32(a.get(2), obj);
     Ret::V(DD_OK)
 }
@@ -847,7 +857,7 @@ fn surf_release(e: &mut Emu, a: &Args) -> Ret {
     let free = match e.dd.surfaces.get_mut(&o) {
         Some(s) => {
             s.refs = s.refs.saturating_sub(1);
-            (s.refs == 0).then_some((s.bits, s.back))
+            (s.refs == 0).then_some((s.own_bits, s.back))
         }
         None => None,
     };
@@ -856,12 +866,17 @@ fn surf_release(e: &mut Emu, a: &Args) -> Ret {
         if let Some(s) = e.dd.surfaces.remove(&o) {
             crate::gpu::release(e, s.gpu);
         }
-        e.heap.free(bits);
+        // only memory the surface allocated (not the application's, see SetSurfaceDesc)
+        if bits != 0 {
+            e.heap.free(bits);
+        }
         e.heap.free(o);
         if back != 0 {
             if let Some(b) = e.dd.surfaces.remove(&back) {
                 crate::gpu::release(e, b.gpu);
-                e.heap.free(b.bits);
+                if b.own_bits != 0 {
+                    e.heap.free(b.own_bits);
+                }
                 e.heap.free(back);
             }
         }
@@ -1109,11 +1124,12 @@ fn surf_flip(e: &mut Emu, a: &Args) -> Ret {
             e.dd.views.insert(front.back, v);
         }
         // swap the pixel buffers of front and back
-        let (back_bits, back_gpu) = (e.dd.surfaces[&front.back].bits, e.dd.surfaces[&front.back].gpu);
+        let bk = &e.dd.surfaces[&front.back];
+        let (back_bits, back_own, back_gpu) = (bk.bits, bk.own_bits, bk.gpu);
         let b = e.dd.surfaces.get_mut(&front.back).unwrap();
-        (b.bits, b.gpu) = (front.bits, front.gpu);
+        (b.bits, b.own_bits, b.gpu) = (front.bits, front.own_bits, front.gpu);
         let f = e.dd.surfaces.get_mut(&front.obj).unwrap();
-        (f.bits, f.gpu) = (back_bits, back_gpu);
+        (f.bits, f.own_bits, f.gpu) = (back_bits, back_own, back_gpu);
     }
     present(e, front.obj);
     Ret::V(DD_OK)

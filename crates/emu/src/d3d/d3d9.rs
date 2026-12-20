@@ -385,7 +385,7 @@ fn make_surface(e: &mut Emu, w: u32, h: u32, format: u32, usage: u32, pool: u32,
     let bits = e.alloc(pitch * h);
     // render targets and the back buffer count as video memory (the GPU path keys off this)
     let caps = 0x4000 | 0x0800 | if usage & 1 != 0 { 0x2000 } else { 0x1000 };
-    e.dd.surfaces.insert(obj, Surface { obj, width: w, height: h, pitch, bits, caps, refs: 1, bpp, fmt, ..Default::default() });
+    e.dd.surfaces.insert(obj, Surface { obj, width: w, height: h, pitch, bits, own_bits: bits, caps, refs: 1, bpp, fmt, ..Default::default() });
     e.d3d.d9.surfaces.insert(obj, SurfInfo { format, usage, pool, container });
     Some(obj)
 }
@@ -394,7 +394,9 @@ fn free_surface(e: &mut Emu, obj: u32) {
     e.d3d.d9.surfaces.remove(&obj);
     if let Some(s) = e.dd.surfaces.remove(&obj) {
         crate::gpu::release(e, s.gpu);
-        e.heap.free(s.bits);
+        if s.own_bits != 0 {
+            e.heap.free(s.own_bits);
+        }
         e.heap.free(obj);
     }
     e.d3d.zdata.remove(&obj);
