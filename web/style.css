@@ -30,7 +30,10 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 
 #library { position: fixed; inset: 0; background: radial-gradient(90% 80% at 50% 44%, #16171c, #08090b 75%); }
 #library > .top { position: absolute; top: 0; left: 0; right: 0; }
-.top { display: flex; align-items: center; gap: 10px; padding: 14px 20px; position: relative; z-index: 5; }
+.top {
+  display: flex; align-items: center; gap: 10px; padding: 14px 20px; position: relative; z-index: 5;
+  padding-top: max(14px, env(safe-area-inset-top)); padding-left: max(20px, env(safe-area-inset-left)); padding-right: max(20px, env(safe-area-inset-right));
+}
 .wordmark { font-weight: 600; letter-spacing: 0.02em; font-size: 14px; color: var(--muted); margin-right: auto; }
 .search {
   display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border-radius: 18px;
@@ -157,6 +160,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 }
 @media (max-width: 560px) {
   .wordmark { display: none; }
+  /* the search field then leads, the menu stays at the right edge */
+  .search { margin-right: auto; }
   .search:focus-within { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
