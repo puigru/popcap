@@ -400,7 +400,10 @@ function bindInput(canvas, runtime, frameSize) {
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('pointermove', (e) => runtime.input(INPUT.MOVE, ...pos(e), 0));
   canvas.addEventListener('pointerdown', (e) => {
-    canvas.focus();
+    // with the soft keyboard open the hidden text field keeps the focus (a
+    // typing game is played with taps and keys at once)
+    if (document.activeElement === $('#kbd')) e.preventDefault();
+    else canvas.focus();
     canvas.setPointerCapture(e.pointerId);
     if (e.button === 0 || e.button === 2) runtime.input(INPUT.DOWN, ...pos(e), e.button === 2 ? 1 : 0);
   });
@@ -409,6 +412,8 @@ function bindInput(canvas, runtime, frameSize) {
   });
   // a pointer the browser takes over (touch gesture, lost capture) releases its button
   canvas.addEventListener('pointercancel', (e) => runtime.input(INPUT.UP, ...pos(e), 0));
+  // no tap may move the focus off the hidden text field either
+  canvas.addEventListener('touchend', (e) => { if (document.activeElement === $('#kbd')) e.preventDefault(); }, { passive: false });
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     runtime.input(INPUT.WHEEL, ...pos(e), e.deltaY < 0 ? 120 : -120);
