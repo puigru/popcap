@@ -4,7 +4,7 @@ import { downloadInstaller, sha256Hex } from './js/download.js';
 import { extractInstaller } from './js/extract.js';
 import { createPresenter } from './js/presenter.js';
 import { createGpu3d } from './js/gpu3d.js';
-import { bootGame, jspiSupported, INPUT } from './js/runtime.js';
+import { bootGame, jspiSupported, isJavaScriptCore, INPUT } from './js/runtime.js';
 import { groupCatalog, groupKey, variantLabel } from './js/catalog.js';
 import { createInfinityGrid } from './js/infinity-grid.js';
 import { toggleMenu, closeMenu, menuOpen } from './js/menu.js';
@@ -519,8 +519,17 @@ function desktopSize() {
   if (m) return [Number(m[1]), Number(m[2])];
   const w = Math.round(screen.width * devicePixelRatio), h = Math.round(screen.height * devicePixelRatio);
   // a portrait screen still gets a landscape desktop (the games are landscape)
-  return w >= h ? [w, h] : [h, w];
+  let [dw, dh] = w >= h ? [w, h] : [h, w];
+  // iOS ends a tab past 2 GB: games that pick their art by the desktop size
+  // (Zuma's Revenge loads its 1200-line set at 1920x1200) must not take the
+  // high-resolution sets there; at most 1080 lines, same shape
+  if (isJavaScriptCore() && navigator.maxTouchPoints > 0 && dh > MOBILE_DESKTOP_LINES) {
+    dw = Math.round((dw * MOBILE_DESKTOP_LINES) / dh);
+    dh = MOBILE_DESKTOP_LINES;
+  }
+  return [dw, dh];
 }
+const MOBILE_DESKTOP_LINES = 1080;
 
 $('#fullscreen').onclick = enterFullscreen;
 $('#stage-exit').onclick = exitFullscreen;
