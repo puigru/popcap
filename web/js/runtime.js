@@ -23,6 +23,9 @@ export const TIER2_THRESHOLD = 5000;
 /// The LLVM toolchain (~100 MB of wasm) is loaded only after the game has
 /// been running for a while: compiling it competes with game startup.
 export const TIER2_START_DELAY_MS = 20000;
+/// An idle LLVM worker is stopped after this long: the toolchain holds several
+/// hundred MB (iOS ends a tab past 2 GB); new hot functions start it again.
+export const TIER2_IDLE_MS = 15000;
 
 // gpu: Direct3D on the GPU (gpu3d.js), with onGpuFrame(w, h) for frames it presents
 // tailCalls: null picks by engine (off on JavaScriptCore)
@@ -57,6 +60,16 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
   // not before the game has run for a while (compiling the toolchain competes
   // with game startup).
   let workerAllowed = false;
+  let idleTimer = 0;
+  const stopWhenIdle = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      if (worker && jobs.size === 0 && queued.length === 0) {
+        worker.terminate();
+        worker = null;
+      }
+    }, TIER2_IDLE_MS);
+  };
   const startWorker = () => {
     worker = new Worker(new URL('./tier2-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
@@ -68,6 +81,7 @@ export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tie
         putTier2(job.key, data.wasm.slice()).catch(() => {});
       }
       rt.rt_tier2_done(job.addr, data.ok ? data.wasm : new Uint8Array(0), data.ms);
+      if (jobs.size === 0) stopWhenIdle();
     };
     worker.onerror = (e) => onLog?.('tier 2 worker error: ' + e.message);
   };
