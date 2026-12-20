@@ -526,6 +526,10 @@ function desktopSize() {
   const w = Math.round(screen.width * devicePixelRatio), h = Math.round(screen.height * devicePixelRatio);
   // a portrait screen still gets a landscape desktop (the games are landscape)
   let [dw, dh] = w >= h ? [w, h] : [h, w];
+  // no wider than 16:10: games of the late PopCap framework (Zuma's Revenge,
+  // Bejeweled 3) widen their picture up to 16:10 and stretch it over a wider
+  // desktop; the player shows the frame at its own shape with bars instead
+  if (dw * 10 > dh * 16) dw = Math.round((dh * 16) / 10);
   // at most 1080 lines there, same shape
   if (memoryCapped() && dh > MOBILE_DESKTOP_LINES) {
     dw = Math.round((dw * MOBILE_DESKTOP_LINES) / dh);
