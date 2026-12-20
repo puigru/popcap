@@ -16,6 +16,8 @@ const DS_OK: u32 = 0;
 const E_NOINTERFACE: u32 = 0x8000_4002;
 const DSERR_INVALIDPARAM: u32 = 0x8007_0057;
 const DSERR_UNSUPPORTED: u32 = 0x8000_4001;
+const DSERR_CONTROLUNAVAIL: u32 = 0x8878_001E;
+const DSERR_OBJECTNOTFOUND: u32 = 0x8878_1161;
 
 const DSBCAPS_PRIMARYBUFFER: u32 = 0x1;
 const DSBPLAY_LOOPING: u32 = 0x1;
@@ -185,6 +187,13 @@ fn ds_vtable(e: &mut Emu) -> u32 {
         }),
         ("SetSpeakerConfig", 2, ok),
         ("Initialize", 2, ok),
+        // IDirectSound8: a driver certified by Microsoft
+        ("VerifyCertification", 2, |e, a| {
+            if a.get(1) != 0 {
+                e.g.w32(a.get(1), 0); // DS_CERTIFIED
+            }
+            Ret::V(DS_OK)
+        }),
     ];
     vtable_in(e, "DSOUND.DLL", "IDirectSound", M)
 }
@@ -367,6 +376,26 @@ fn dsb_vtable(e: &mut Emu) -> u32 {
         }),
         ("Unlock", 5, ok),
         ("Restore", 1, ok),
+        // IDirectSoundBuffer8 (the same object answers for it): effects are
+        // not mixed; clearing them succeeds (BASS does so before releasing a buffer)
+        ("SetFX", 4, |e, a| {
+            if a.get(1) == 0 {
+                return Ret::V(DS_OK);
+            }
+            if a.get(3) != 0 {
+                for i in 0..a.get(1) {
+                    e.g.w32(a.get(3) + 4 * i, 2); // DSFXR_FAILED
+                }
+            }
+            Ret::V(DSERR_CONTROLUNAVAIL)
+        }),
+        ("AcquireResources", 4, ok),
+        ("GetObjectInPath", 5, |e, a| {
+            if a.get(4) != 0 {
+                e.g.w32(a.get(4), 0);
+            }
+            Ret::V(DSERR_OBJECTNOTFOUND)
+        }),
     ];
     vtable_in(e, "DSOUND.DLL", "IDirectSoundBuffer", M)
 }
