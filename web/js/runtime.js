@@ -29,9 +29,11 @@ export const TIER2_IDLE_MS = 15000;
 
 // gpu: Direct3D on the GPU (gpu3d.js), with onGpuFrame(w, h) for frames it presents
 // tailCalls: null picks by engine (off on JavaScriptCore)
-export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tier2 = true, sound = true, gpu = null, gpuStats = false, screenSize = null, tailCalls = null, onLog, onPresent, onGpuFrame, onPersist, onExit }) {
+// ramMb: the RAM games are told about (they pick their art by it)
+export async function bootGame({ gameDir, gameExe, files, saves, trace = '', tier2 = true, sound = true, gpu = null, gpuStats = false, screenSize = null, tailCalls = null, ramMb = 1024, onLog, onPresent, onGpuFrame, onPersist, onExit }) {
   const wasm = await init();
   rt.rt_set_tail_calls(tailCalls ?? !isJavaScriptCore());
+  rt.rt_set_ram_mb(ramMb);
   const jobs = new Map();
   let worker = null;
   let seq = 0;

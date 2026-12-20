@@ -62,6 +62,8 @@ thread_local! {
     static GLUE: RefCell<Option<Glue>> = const { RefCell::new(None) };
     /// x86jit::Options::tail_calls for the next process (rt_set_tail_calls)
     static TAIL_CALLS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// RAM the next process reports to the game (rt_set_ram_mb)
+    static RAM_MB: std::cell::Cell<u32> = const { std::cell::Cell::new(1024) };
 }
 
 fn glue<R>(f: impl FnOnce(&mut Glue) -> R) -> R {
@@ -576,7 +578,18 @@ pub fn rt_init(suspenders: JsValue, callbacks: JsValue) -> Result<(), JsValue> {
 #[wasm_bindgen]
 pub fn rt_new_process(game_dir: &str) {
     emu::process::install(Emu::new(Box::new(WebHost), emu::vfs::Vfs::new(game_dir)));
-    with(|e| e.tail_calls = TAIL_CALLS.with(|t| t.get()));
+    with(|e| {
+        e.tail_calls = TAIL_CALLS.with(|t| t.get());
+        e.ram_mb = RAM_MB.with(|r| r.get());
+    });
+}
+
+/// RAM the game is told the machine has (default 1024 MB). Games choose their
+/// art by it; a phone tab cannot hold the high-resolution sets. Call before
+/// rt_new_process.
+#[wasm_bindgen]
+pub fn rt_set_ram_mb(mb: u32) {
+    RAM_MB.with(|r| r.set(mb.clamp(64, 2048)));
 }
 
 /// Off on JavaScriptCore (Safari, every iOS browser): generated code then

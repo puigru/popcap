@@ -110,6 +110,8 @@ pub struct Emu {
     /// Generated code leaves functions by tail call (x86jit::Options::tail_calls);
     /// off on JavaScriptCore.
     pub tail_calls: bool,
+    /// RAM the machine reports (GlobalMemoryStatus): games choose their art by it
+    pub ram_mb: u32,
     /// functions whose callers read the flags they return (hand-written asm)
     pub flag_return: HashSet<u32>,
     /// one byte per guest page: 1 if a translation covers code on it
@@ -293,6 +295,7 @@ impl Emu {
             trace_ring: Vec::new(),
             trace_blocks: false,
             tail_calls: true,
+            ram_mb: 1024,
             flag_return: HashSet::new(),
             code_pages: vec![0u8; (GUEST_SIZE / 0x1000) as usize],
             fn_ranges: FastMap::default(),

@@ -283,6 +283,7 @@ async function launch(bytes, entry, report) {
     gpu: gpu3d,
     gpuStats: params.has('gpustats'),
     screenSize: desktopSize(),
+    ramMb: memoryCapped() ? 512 : 1024,
     tailCalls: params.has('tailcalls') ? params.get('tailcalls') !== '0' : null,
     onGpuFrame: framePresented,
     onLog: (s) => {
@@ -520,16 +521,17 @@ function desktopSize() {
   const w = Math.round(screen.width * devicePixelRatio), h = Math.round(screen.height * devicePixelRatio);
   // a portrait screen still gets a landscape desktop (the games are landscape)
   let [dw, dh] = w >= h ? [w, h] : [h, w];
-  // iOS ends a tab past 2 GB: games that pick their art by the desktop size
-  // (Zuma's Revenge loads its 1200-line set at 1920x1200) must not take the
-  // high-resolution sets there; at most 1080 lines, same shape
-  if (isJavaScriptCore() && navigator.maxTouchPoints > 0 && dh > MOBILE_DESKTOP_LINES) {
+  // at most 1080 lines there, same shape
+  if (memoryCapped() && dh > MOBILE_DESKTOP_LINES) {
     dw = Math.round((dw * MOBILE_DESKTOP_LINES) / dh);
     dh = MOBILE_DESKTOP_LINES;
   }
   return [dw, dh];
 }
 const MOBILE_DESKTOP_LINES = 1080;
+// iPhone and iPad: iOS ends a tab past 2 GB, so games are steered to their
+// standard art (a smaller desktop, 512 MB of RAM as they see it)
+const memoryCapped = () => isJavaScriptCore() && navigator.maxTouchPoints > 0;
 
 $('#fullscreen').onclick = enterFullscreen;
 $('#stage-exit').onclick = exitFullscreen;
