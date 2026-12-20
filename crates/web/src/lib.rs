@@ -709,7 +709,8 @@ pub fn rt_code_cache_version() -> String {
 /// and call rt_cursor when it moved on.
 #[wasm_bindgen]
 pub fn rt_cursor_gen() -> u32 {
-    with(|e| e.user.cursor_gen)
+    // exclusive DirectInput mouse acquisition also changes the look (cursor_look)
+    with(|e| e.user.cursor_gen.wrapping_mul(2) | emu::dinput::mouse_exclusive(e) as u32)
 }
 
 /// The cursor the game shows: { css } with a CSS cursor keyword ("none" while
@@ -719,7 +720,7 @@ pub fn rt_cursor_gen() -> u32 {
 pub fn rt_cursor() -> JsValue {
     use emu::api::user32::{cursor_look, CursorLook};
     let o = Object::new();
-    with(|e| match cursor_look(&e.user) {
+    with(|e| match cursor_look(e) {
         CursorLook::Css(css) => {
             let _ = Reflect::set(&o, &"css".into(), &css.into());
         }

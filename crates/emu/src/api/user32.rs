@@ -1209,8 +1209,11 @@ pub enum CursorLook<'a> {
     Image(u32, &'a CursorImage),
 }
 
-pub fn cursor_look(u: &User) -> CursorLook<'_> {
-    if u.cursor_show < 0 || u.cursor_handle == 0 {
+/// Windows hides the cursor while a game holds the mouse exclusively through
+/// DirectInput (SDL games do, then draw their own).
+pub fn cursor_look(e: &Emu) -> CursorLook<'_> {
+    let u = &e.user;
+    if u.cursor_show < 0 || u.cursor_handle == 0 || crate::dinput::mouse_exclusive(e) {
         return CursorLook::Css("none");
     }
     if let Some(img) = u.cursor_images.get(&u.cursor_handle) {
